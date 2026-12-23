@@ -4,8 +4,9 @@
 // of the screen and View.s is the zoom (screen pixels per map unit).
 // ---------------------------------------------------------------
 const TAU = Math.PI * 2;
+const BACKGROUND = 'S-BACKG'; // the object that remembers your background colour, so it syncs too
 
-// The kinds of ground a place can have. fill = colour, edge = coastline,
+// The kinds of ground a place can have. fill = colour, edge = its border when asked for,
 // decor = what is scattered on it, lab = dark or light label.
 const KINDS = {
   meadow:  { label: 'Island green', fill: '#d5e39a', edge: '#f7e7b4', decor: 'grass' },
@@ -18,8 +19,8 @@ const KINDS = {
   snow:    { label: 'Snow', fill: '#eaf4fb', edge: '#ffffff', decor: 'pine' },
   storm:   { label: 'Storm', fill: '#6c6990', edge: '#a5a1c4', decor: 'cloud', light: true },
   night:   { label: 'Night', fill: '#24305f', edge: '#5666a8', decor: 'spark', light: true },
-  ocean:   { label: 'Open sea', sea: true },
-  outline: { label: 'Outline only', bare: true }
+  ocean:   { label: 'Ocean', fill: '#2f93bd', edge: '#a9e3f2', decor: 'ripple', sea: true, light: true },
+  outline: { label: 'Outline only', fill: '#c9d3da', edge: '#ffffff', bare: true }
 };
 
 const SHAPES = { rect: 'Rectangle', round: 'Rounded', polaroid: 'Polaroid', circle: 'Circle', arch: 'Arch', heart: 'Heart', star: 'Star', hex: 'Hexagon', diamond: 'Diamond', drop: 'Drop', cloud: 'Cloud', wave: 'Wave' };
@@ -97,19 +98,20 @@ function sprite(kind, n) {
   if (!sprites.has(k)) { const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d'); x.translate(64, 64); x.scale(100, 100); DECOR[kind](x, v); sprites.set(k, c); }
   return sprites.get(k);
 }
-function spotsFor(p) { // the same scatter every time for the same outline
-  let s = decorSpots.get(p.pts);
-  if (s) return s;
-  s = []; let seed = 7;
-  for (const q of p.pts) seed = (seed * 31 + Math.round((q[0] + 1) * 1e4) * 17 + Math.round((q[1] + 1) * 1e4)) >>> 0;
-  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296, poly = outline(p);
-  for (let i = 0; i < 900 && s.length < 46; i++) {
-    const x = rnd() - .5, y = rnd() - .5;
-    if (inPolygon(poly, x, y) && s.every(q => Math.hypot(q[0] - x, q[1] - y) > .085)) s.push([x, y, s.length]);
+const decorSize = p => clamp((p.ds || .085) * Math.sqrt(p.w * p.h), 4, 26);
+// Where the palms and stones stand. They sit on a loose grid that belongs to the
+// place (its origin is dx, dy), so they stay put when you change the outline.
+function spotsFor(p) {
+  const size = decorSize(p), key = [p.w, p.h, p.dx, p.dy, size].join(), old = decorSpots.get(p.pts);
+  if (old && old.key === key) return old.list;
+  let seed = 0; for (const ch of p.id) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+  const rnd = (i, j, k) => { let h = (seed ^ Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(k, 1274126177)) >>> 0; h = Math.imul(h ^ (h >>> 13), 1103515245) >>> 0; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+  const poly = outline(p), g = Math.max(size * 1.45, Math.sqrt(p.w * p.h / 420)), ox = (p.dx || 0) * p.w, oy = (p.dy || 0) * p.h, list = [];
+  for (let j = Math.floor((-p.h / 2 - oy) / g); j * g + oy < p.h / 2; j++) for (let i = Math.floor((-p.w / 2 - ox) / g); i * g + ox < p.w / 2; i++) {
+    const x = ox + (i + .15 + rnd(i, j, 1) * .7) * g, y = oy + (j + .15 + rnd(i, j, 2) * .7) * g;
+    if (inPolygon(poly, x / p.w, y / p.h)) list.push([x, y, Math.floor(rnd(i, j, 3) * 12)]);
   }
-  s.sort((a, b) => a[1] - b[1]);
-  decorSpots.set(p.pts, s);
-  return s;
+  list.sort((a, b) => a[1] - b[1]); decorSpots.set(p.pts, { key, list }); return list;
 }
 
 // ---- the map itself ---------------------------------------------------
@@ -136,49 +138,33 @@ const MapView = (() => {
   function coast(p) { c.beginPath(); for (const [x, y] of outline(p)) c.lineTo(x * p.w, y * p.h); c.closePath(); }
   const onScreen = o => { const [x, y] = toScreen(o.x, o.y), r = radius(o) * View.s + 40; return x > -r && y > -r && x < W + r && y < H + r; };
 
-  function drawSea() {
-    c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const dark = document.documentElement.dataset.dark === '1';
-    const g = c.createLinearGradient(0, 0, W * .3, H);
-    g.addColorStop(0, dark ? '#12617f' : '#45bfd8'); g.addColorStop(1, dark ? '#06283f' : '#0f7fa8');
-    c.fillStyle = g; c.fillRect(0, 0, W, H);
-    const step = 74 * Math.pow(2, -Math.round(Math.log2(View.s))) , px = step * View.s;
-    const [x0, y0] = toMap(0, 0); c.beginPath();
-    const row0 = Math.floor(y0 / (step * .62));
-    for (let r = row0; ; r++) {
-      const sy = toScreen(0, r * step * .62)[1]; if (sy > H + 10) break;
-      let sx = toScreen((Math.floor(x0 / step) + (r & 1 ? .5 : 0)) * step, 0)[0];
-      for (; sx < W + px; sx += px) { c.moveTo(sx, sy); c.quadraticCurveTo(sx + 5, sy - 4, sx + 10, sy); c.quadraticCurveTo(sx + 15, sy + 4, sx + 20, sy); }
-    }
-    c.strokeStyle = 'rgba(255,255,255,.2)'; c.lineWidth = 1.4; c.lineCap = 'round'; c.stroke();
+  // ---- the background: one plain colour, yours ----------------------------
+  let tryColour = null; // while the sliders move, before it is saved
+  function ground() {
+    const mine = tryColour || get(BACKGROUND)?.color;
+    return isHex(mine) ? mine : document.documentElement.dataset.dark === '1' ? '#14202b' : '#eef1f4';
   }
+  const ink = a => isLight(ground()) ? `rgba(11,42,58,${a})` : `rgba(255,255,255,${a})`; // a line that shows on it
+  function drawBackground() { c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = ground(); c.fillRect(0, 0, canvas.width, canvas.height); }
 
   function drawPlace(p, objs) {
-    const k = KINDS[p.kind] || KINDS.meadow, ups = chain(objs, p).map(a => at(a.id)).filter(isPlaced);
+    const k = KINDS[p.kind] || KINDS.meadow, m = Math.min(p.w, p.h);
     c.save();
-    for (const a of ups) if (!KINDS[a.kind]?.sea) { pen(a); coast(a); c.clip(); }
-    pen(p);
-    const land = ups.every(a => KINDS[a.kind]?.sea), m = Math.min(p.w, p.h);
-    c.lineJoin = 'round';
-    if (land && !k.sea && !k.bare) { // shallow water around an island
-      c.strokeStyle = 'rgba(190,247,243,.3)'; c.lineWidth = m * .13; coast(p); c.stroke();
-      c.strokeStyle = 'rgba(205,250,246,.55)'; c.lineWidth = m * .055; c.stroke();
-    }
-    coast(p);
-    if (k.sea) { c.fillStyle = 'rgba(255,255,255,.1)'; c.fill(); }
-    else if (!k.bare) {
+    for (const a of cutters(objs, p).map(a => at(a.id))) { pen(a); coast(a); c.clip(); }
+    pen(p); c.lineJoin = 'round'; coast(p);
+    if (!k.bare) {
       c.fillStyle = k.fill; c.fill();
-      c.save(); c.clip(); c.strokeStyle = k.edge; c.lineWidth = m * (land ? .05 : .03); c.stroke();
-      const size = clamp(Math.sqrt(p.w * p.h) * .085, 4, 26);
+      c.save(); c.clip(); if (p.edge) { c.strokeStyle = k.edge; c.lineWidth = m * .05; c.stroke(); }
+      const size = decorSize(p);
       const near = 1 - clamp((size * View.s - 70) / 70, 0, 1); // the scenery fades when you come close, leaving the pictures
       if (k.decor && size * View.s > 5 && near) {
         c.globalAlpha = near;
-        for (const [x, y, n] of spotsFor(p)) c.drawImage(sprite(k.decor, n), x * p.w - size * .64, y * p.h - size * .64, size * 1.28, size * 1.28);
+        for (const [x, y, n] of spotsFor(p)) c.drawImage(sprite(k.decor, n), x - size * .64, y - size * .64, size * 1.28, size * 1.28);
         c.globalAlpha = 1;
       }
       c.restore();
     }
-    if (k.sea || k.bare) { coast(p); c.setLineDash([7 / View.s, 6 / View.s]); c.lineWidth = 1.6 / View.s; c.strokeStyle = 'rgba(255,255,255,.85)'; c.stroke(); c.setLineDash([]); }
+    if (k.bare) { coast(p); c.setLineDash([7 / View.s, 6 / View.s]); c.lineWidth = 1.6 / View.s; c.strokeStyle = ink(.7); c.stroke(); c.setLineDash([]); }
     c.restore();
   }
 
@@ -213,9 +199,9 @@ const MapView = (() => {
   let labelSpot = new Map();
   // the best spot for a name: well inside the place, away from its pictures and smaller places
   function anchor(p, kids, pics) {
-    const ups = chain(S.objs, p).map(u => at(u.id)).filter(u => isPlaced(u) && !KINDS[u.kind]?.sea);
+    const ups = cutters(S.objs, p).map(u => at(u.id));
     const key = [p.w, p.h, p.r || 0, ...[...ups, ...kids, ...pics].flatMap(k => [k.x - p.x, k.y - p.y, k.w])].map(v => Math.round(v * 4)).join();
-    const a = labelSpot.get(p.id); if (a && a.key === key) return a.at;
+    const a = labelSpot.get(p.id); if (a && a.key === key && a.pts === p.pts) return a.at;
     const poly = outline(p), m = Math.sqrt(p.w * p.h), lw = m * .036 * p.name.length, lh = m * .1; let best = [0, 0], score = -Infinity;
     for (let i = -9; i <= 9; i++) for (let j = -9; j <= 9; j++) {
       const x = i / 20, y = j / 20; if (!inPolygon(poly, x, y)) continue;
@@ -226,7 +212,7 @@ const MapView = (() => {
       for (const k of kids) for (const t of [-1, -.5, 0, .5, 1]) if (inOutline(k, wx + lw * t, wy)) d -= m * .07;
       if (d > score) { score = d; best = [x, y]; }
     }
-    labelSpot.set(p.id, { key, at: best }); return best;
+    labelSpot.set(p.id, { key, at: best, pts: p.pts }); return best;
   }
   function drawLabels(places, objs, counts) {
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
@@ -235,7 +221,7 @@ const MapView = (() => {
       const size = Math.sqrt(p.w * p.h) * View.s, deep = chain(objs, p).length, kids = places.filter(k => k.parent === p.id);
       const gone = kids.length ? [.9, 1.3] : [1.25, 1.9];
       let a = clamp((size - 34) / 20, 0, 1) * (1 - clamp((size / view - gone[0]) / (gone[1] - gone[0]), 0, 1));
-      if (a <= .02 || !onScreen(p)) continue;
+      if (a <= .02 || !onScreen(p) || (mode === 'shape' && p.id === shaping.id)) continue;
       const [ax, ay] = anchor(p, kids, onPlace.get(p.id) || []), [x, y] = toScreen(...toWorld(p, ax * p.w, ay * p.h));
       const fs = deep ? clamp(size * .12, 13, 21) : clamp(size * .09, 16, 30);
       c.font = `italic 600 ${fs}px Fraunces, Georgia, serif`;
@@ -284,6 +270,35 @@ const MapView = (() => {
     for (const o of sels.map(at)) { if (!o) continue; const [x, y] = toScreen(o.x, o.y); c.beginPath(); c.arc(x, y, 12, 0, TAU); c.fillStyle = '#ff6a4d'; c.fill(); c.strokeStyle = '#1b0a05'; c.lineWidth = 2.4; c.lineCap = c.lineJoin = 'round'; c.beginPath(); c.moveTo(x - 5, y); c.lineTo(x - 1.4, y + 3.8); c.lineTo(x + 5.2, y - 4); c.stroke(); }
   }
 
+  // ---- shaping a place -----------------------------------------------------
+  const shaping = { id: null, tool: 'pull', reach: setting.get('reach', 70), at: null };
+  function drawShaping() { // a thin dashed guide, only while you are shaping
+    const o = at(shaping.id); if (!o) return;
+    pen(o); coast(o); c.setLineDash([6 / View.s, 5 / View.s]); c.lineWidth = 1.5 / View.s; c.strokeStyle = ink(.8); c.stroke(); c.setLineDash([]);
+    if (shaping.at && shaping.tool === 'pull') { c.setTransform(dpr, 0, 0, dpr, 0, 0); c.beginPath(); c.arc(...shaping.at, shaping.reach, 0, TAU); c.strokeStyle = ink(.35); c.lineWidth = 1.5; c.stroke(); c.beginPath(); c.arc(...shaping.at, 6, 0, TAU); c.fillStyle = '#ff6a4d'; c.fill(); }
+  }
+  // Save a new outline. What stands on the place does not move; pictures and
+  // places that end up on or off it are told where they now belong.
+  async function reshape(id, g) {
+    const old = get(id); if (!old || !g) return;
+    const [ox, oy] = toLocal(g, ...toWorld(old, (old.dx || 0) * old.w, (old.dy || 0) * old.h)); // the scenery keeps its spot and size
+    const now = { ...old, ...g, dx: ox / g.w, dy: oy / g.h, ds: decorSize(old) / Math.sqrt(g.w * g.h) }, after = new Map(S.objs).set(id, now), out = [now];
+    for (const o of live('place')) if (o.parent === id && inOutline(old, o.x, o.y) && !inOutline(now, o.x, o.y)) { const q = { ...o, parent: old.parent || null }; after.set(o.id, q); out.push(q); }
+    for (const o of live('photo')) if (isPlaced(o) && !o.back) {
+      const was = inOutline(old, o.x, o.y), is = inOutline(now, o.x, o.y); if (was === is && out.length === 1) continue;
+      const p = placeAt(after, o.x, o.y), pid = p ? p.id : null; if ((was || is) && pid !== (o.parent || null)) out.push({ ...o, parent: pid });
+    }
+    const done = save(out); temp.clear(); redraw(); await done;
+  }
+  const WHY = { short: 'Draw a longer line', apart: 'Your line has to touch the place', inside: 'That is already part of it. Draw past the edge', hole: 'Start and end the cut outside the edge', missed: 'Your line has to cross the place', all: 'That would remove the whole place. Use Delete for that' };
+  function strokeDone(line) {
+    const o = get(shaping.id), fine = .7 / View.s; if (!o || !line) return;
+    if (shaping.tool === 'redraw') { const g = fromStroke(line, fine, o.r || 0); return g ? reshape(o.id, g) : cb.toast('Draw the whole outline in one closed loop', false); }
+    const ring = combine(o, line, shaping.tool === 'add');
+    if (typeof ring === 'string') return cb.toast(WHY[ring], false);
+    return reshape(o.id, shapeFrom(ring, o.r || 0, fine));
+  }
+
   let shown = [], shownPlaces = [], counts = new Map(), onPlace = new Map(), stale = true;
   const byDepth = objs => (a, b) => chain(objs, a).length - chain(objs, b).length || (a.z || 0) - (b.z || 0) || areaOf(b) - areaOf(a);
   function draw() {
@@ -295,13 +310,14 @@ const MapView = (() => {
       counts = new Map(); onPlace = new Map(); for (const id of shown) { const o = get(id); if (o.parent && !o.back) { const l = onPlace.get(o.parent) || []; if (l.push(o) <= 60) onPlace.set(o.parent, l); } if (!o.back) for (const p of chain(objs, o)) counts.set(p.id, (counts.get(p.id) || 0) + 1); }
       stale = false;
     }
-    drawSea();
+    drawBackground();
     const pics = shown.map(at).filter(o => o && onScreen(o)), places = shownPlaces.map(at).filter(Boolean);
     for (const o of pics) if (o.back) drawPhoto(o);
     for (const p of places) if (onScreen(p)) drawPlace(p, objs);
     for (const o of pics) if (!o.back) drawPhoto(o);
     drawLabels(places, objs, counts);
-    if (drawing?.length) { c.setTransform(dpr, 0, 0, dpr, 0, 0); c.beginPath(); drawing.forEach(p => c.lineTo(...toScreen(...p))); c.fillStyle = 'rgba(248,230,178,.55)'; c.fill(); c.strokeStyle = '#ff6a4d'; c.lineWidth = 3; c.lineCap = 'round'; c.stroke(); }
+    if (drawing?.length) { c.setTransform(dpr, 0, 0, dpr, 0, 0); c.beginPath(); drawing.forEach(p => c.lineTo(...toScreen(...p))); c.fillStyle = mode === 'shape' && shaping.tool === 'cut' ? 'rgba(255,106,77,.35)' : 'rgba(255,255,255,.35)'; c.fill(); c.strokeStyle = '#ff6a4d'; c.lineWidth = 2.5; c.lineCap = 'round'; c.stroke(); }
+    if (mode === 'shape') drawShaping();
     if (mode === 'arrange' && sels.length && !(act && act.kind !== 'pan' && act.kind !== 'zoom' && temp.size)) { // hidden while you are moving something
       if (sels.length > 1 || several) drawTicks();
       const o = subject(); if (o && !locked()) drawHandles(o);
@@ -335,7 +351,7 @@ const MapView = (() => {
   function show(list, fill = .8, quick) {
     list = list.filter(o => o && isPlaced(o)); if (!list.length || !W) return;
     const [x0, y0, x1, y1] = box(list);
-    const top = 66, low = 128, room = Math.max(120, H - top - low); // the search box and the buttons cover the edges
+    const top = 66, low = Math.max(128, (cb.deck ? cb.deck() : 0) + 34), room = Math.max(120, H - top - low); // the search box and the buttons cover the edges
     const s = clamp(Math.min(W * fill / (x1 - x0), room * Math.min(1, fill * 1.12) / (y1 - y0)), S_MIN, S_MAX);
     flyTo({ x: (x0 + x1) / 2, y: (y0 + y1) / 2 + (low - top) / 2 / s, s }, quick);
   }
@@ -390,7 +406,7 @@ const MapView = (() => {
       let p = placeAt(mapNow, o.x, o.y, skip);
       if (o.t === 'place') while (p && areaOf(p) < areaOf(o)) p = p.parent && get(p.parent);
       const pid = p ? p.id : null;
-      if (pid !== (get(o.id)?.parent || null)) { o.parent = pid; words.add(p ? `Now on ${p.name}` : 'Now out at sea'); }
+      if (pid !== (get(o.id)?.parent || null)) { o.parent = pid; words.add(p ? `Now on ${p.name}` : 'Not on a place now'); }
     }
     const done = save(list); temp.clear(); redraw(); // the new version is in memory at once
     if (words.size === 1) cb.toast && cb.toast([...words][0]);
@@ -421,7 +437,7 @@ const MapView = (() => {
     redraw();
   }
 
-  canvas.addEventListener('contextmenu', e => { e.preventDefault(); const o = hitPhoto(...spot(e)); if (o && !o.back && e.pointerType === 'mouse' && mode !== 'draw') { flush(); pickUp(o); act = null; } });
+  canvas.addEventListener('contextmenu', e => { e.preventDefault(); const o = hitPhoto(...spot(e)); if (o && !o.back && e.pointerType === 'mouse' && mode !== 'draw' && mode !== 'shape') { flush(); pickUp(o); act = null; } });
   canvas.addEventListener('pointerdown', e => {
     if (e.button > 0) return;
     flush(); cancelAnimationFrame(tween); clearTimeout(holdT); canvas.focus({ preventScroll: true });
@@ -431,6 +447,14 @@ const MapView = (() => {
       travel = 0; trail = [[...p, e.timeStamp]];
       const h = hitHandle(...p), ph = hitPhoto(...p), free = mode === 'arrange' && !byHold && !several;
       if (mode === 'draw') { drawing = [toMap(...p)]; act = { kind: 'draw' }; return; }
+      if (mode === 'shape') {
+        const o = get(shaping.id); if (!o) return;
+        if (shaping.tool !== 'pull') { drawing = [toMap(...p)]; act = { kind: 'draw' }; return; }
+        const g = pullStart(o, ...toMap(...p), shaping.reach / View.s);
+        act = g.dist * View.s < Math.max(30, shaping.reach * .6) ? { kind: 'pull', g, p, o } : { kind: 'pan' };
+        if (act.kind === 'pull') { shaping.at = p; redraw(); }
+        return;
+      }
       if (h) grab(h, p);
       else if (nearSel(...p) && (subject().t !== 'place' || inPlace(S.objs, subject(), ...toMap(...p)))) grab('move', p); // what is picked up comes first, even under other pictures
       else if (free && ph && !ph.lock) { setSels([ph.id]); grab('move', p); }
@@ -438,7 +462,7 @@ const MapView = (() => {
       if (act.kind === 'pan' && ph && !ph.back) holdT = setTimeout(() => { if (fingers.size === 1 && travel < 8) pickUp(get(ph.id), fingers.values().next().value); }, 380);
     } else if (fingers.size === 2) {
       const [a, b] = [...fingers.values()], mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-      if (mode === 'draw') drawing = null;
+      if (mode === 'draw' || mode === 'shape') { drawing = null; shaping.at = null; }
       // two fingers on or around what is picked up: resize and turn it. Anywhere else: zoom the map.
       if (nearSel(...a, 16) || nearSel(...b, 16) || nearSel(...mid, 16)) { grab('pinch'); act.a = a; act.b = b; act.turned = null; }
       else { temp.clear(); act = { kind: 'zoom' }; }
@@ -454,6 +478,12 @@ const MapView = (() => {
     if (!act) return;
     if (act.kind === 'pan') { View.x -= (p[0] - old[0]) / View.s; View.y -= (p[1] - old[1]) / View.s; trail.push([...p, e.timeStamp]); if (trail.length > 6) trail.shift(); return moved(); }
     if (act.kind === 'draw') { if (drawing) { const q = toMap(...p), l = drawing[drawing.length - 1]; if (Math.hypot(q[0] - l[0], q[1] - l[1]) * View.s > 4) drawing.push(q); redraw(); } return; }
+    if (act.kind === 'pull') {
+      const [x, y] = toMap(...p), [x0, y0] = toMap(...act.p); shaping.at = p; if (travel < 4) return redraw();
+      act.ring = pullTo(act.g, x - x0, y - y0); const o = act.o, g = shapeFrom(act.ring, o.r || 0, 0, true); smoothCache.set(g.pts, g.pts);
+      const [ox, oy] = toLocal(g, ...toWorld(o, (o.dx || 0) * o.w, (o.dy || 0) * o.h));
+      temp.set(o.id, { ...o, ...g, dx: ox / g.w, dy: oy / g.h, ds: decorSize(o) / Math.sqrt(g.w * g.h) }); return redraw();
+    }
     if (act.kind === 'zoom') {
       if (before.length < 2) return;
       const [a, b] = before, [a2, b2] = [...fingers.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -500,8 +530,11 @@ const MapView = (() => {
       if (a?.kind === 'pinch') { drop(); act = { kind: 'none' }; } else if (a?.kind === 'zoom') act = { kind: 'pan' };
       return;
     }
+    shaping.at = null;
     if (e.type === 'pointercancel') { temp.clear(); drawing = null; act = null; return redraw(); }
-    if (a?.kind === 'draw') { const d = drawing; drawing = null; act = null; redraw(); return cb.drawn && cb.drawn(d && fromStroke(d)); }
+    if (a?.kind === 'draw') { const d = drawing; drawing = null; act = null; redraw(); if (mode === 'shape') return strokeDone(d); return cb.drawn && cb.drawn(d && fromStroke(d, .7 / View.s)); }
+    if (a?.kind === 'pull') { act = null; if (!a.ring) return redraw(); return reshape(a.o.id, shapeFrom(a.ring, a.o.r || 0, .5 / View.s)); }
+    if (mode === 'shape') { act = null; return a?.kind === 'pan' && travel >= 5 ? glide(e.timeStamp) : redraw(); }
     if (travel >= 5) {
       if (temp.size) drop();
       else if (a?.kind === 'pan') glide(e.timeStamp);
@@ -531,7 +564,7 @@ const MapView = (() => {
   }
   function hover(px, py) {
     const h = hitHandle(px, py);
-    canvas.style.cursor = mode === 'draw' ? 'crosshair' : h ? (h === 'rot' ? 'grab' : 'pointer') : nearSel(px, py) ? 'move' : hitPhoto(px, py) ? (mode === 'arrange' ? 'move' : 'pointer') : 'grab';
+    canvas.style.cursor = mode === 'draw' || (mode === 'shape' && shaping.tool !== 'pull') ? 'crosshair' : h ? (h === 'rot' ? 'grab' : 'pointer') : nearSel(px, py) ? 'move' : hitPhoto(px, py) ? (mode === 'arrange' ? 'move' : 'pointer') : 'grab';
   }
   canvas.addEventListener('wheel', e => {
     e.preventDefault(); cancelAnimationFrame(tween); const raw = e.deltaY || e.deltaX, d = clamp(e.deltaMode === 1 ? raw * 30 : raw, -240, 240), p = spot(e);
@@ -566,6 +599,9 @@ const MapView = (() => {
     select(id) { flush(); several = false; setSels(id ? [].concat(id) : []); },
     setSeveral(on) { flush(); several = on; cb.select && cb.select(); redraw(); },
     setTurnLock(on) { turnLock = on; setting.set('turnLock', on); cb.select && cb.select(); redraw(); },
+    editShape(id) { shaping.id = id; shaping.tool = 'pull'; this.setMode('shape'); show([get(id)], .8); },
+    get shaping() { return shaping; }, setTool(t) { shaping.tool = t; cb.select && cb.select(); redraw(); }, setReach(n) { shaping.reach = n; setting.set('reach', n); shaping.at = [W / 2, H * .4]; redraw(); clearTimeout(nudT); nudT = setTimeout(() => { shaping.at = null; redraw(); }, 700); },
+    ground, tryColour(v) { tryColour = v; redraw(); },
     nudge, flush, setOpen() { redraw(); },
     measure() { const o = subject(); return o ? { size: Math.round(o.w / refW * 100), angle: ((Math.round((o.r || 0) * 180 / Math.PI) % 360) + 360) % 360 } : null; },
     setSize(pct) { const o = subject(); if (o) { nudge({ k: pct / 100 * refW / o.w }); flush(); } },

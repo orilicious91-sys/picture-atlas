@@ -67,15 +67,18 @@ function toWorld(o, lx, ly) {
 }
 
 // A place outline is a list of points between -0.5 and 0.5. This rounds it
-// into a smooth closed curve (Catmull-Rom) and returns the dense points.
-function smooth(pts, steps = 6) {
-  const n = pts.length, out = [];
+// into a smooth closed curve through every point (centripetal Catmull-Rom,
+// which copes with points that are close together in one spot and far apart in another).
+function smooth(pts) {
+  const n = pts.length, steps = n > 110 ? 3 : n > 60 ? 4 : 6, out = [];
   if (n < 3) return pts.slice();
+  const gap = (p, q) => Math.max(1e-6, Math.sqrt(Math.hypot(q[0] - p[0], q[1] - p[1])));
   for (let i = 0; i < n; i++) {
-    const a = pts[(i + n - 1) % n], b = pts[i], c = pts[(i + 1) % n], d = pts[(i + 2) % n];
+    const a = pts[(i + n - 1) % n], b = pts[i], c = pts[(i + 1) % n], d = pts[(i + 2) % n], u = gap(a, b), v = gap(b, c), w = gap(c, d);
+    const m = [0, 1].map(j => v * ((b[j] - a[j]) / u - (c[j] - a[j]) / (u + v) + (c[j] - b[j]) / v)), q = [0, 1].map(j => v * ((c[j] - b[j]) / v - (d[j] - b[j]) / (v + w) + (d[j] - c[j]) / w));
     for (let k = 0; k < steps; k++) {
       const t = k / steps, t2 = t * t, t3 = t2 * t;
-      out.push([0, 1].map(j => 0.5 * (2 * b[j] + (c[j] - a[j]) * t + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * t2 + (3 * b[j] - a[j] - 3 * c[j] + d[j]) * t3)));
+      out.push([0, 1].map(j => (2 * t3 - 3 * t2 + 1) * b[j] + (t3 - 2 * t2 + t) * m[j] + (3 * t2 - 2 * t3) * c[j] + (t3 - t2) * q[j]));
     }
   }
   return out;
@@ -106,11 +109,14 @@ const areaOf = p => polyArea(outline(p)) * p.w * p.h;
 
 const inOutline = (p, x, y) => { const [lx, ly] = toLocal(p, x, y); return inPolygon(outline(p), lx / p.w, ly / p.h); };
 
-// A place drawn inside an island is cut off at the island's coast,
-// so a point only counts when it is inside the parents too.
-function inPlace(objs, p, x, y) {
-  return inOutline(p, x, y) && chain(objs, p).every(a => a.kind === 'ocean' || !isPlaced(a) || inOutline(a, x, y));
+// A place drawn inside an island is cut off at the island's edge, unless it
+// is marked "free" to stick out. These are the places that cut it off.
+function cutters(objs, p) {
+  const out = [], seen = new Set();
+  for (let q = p; q && !q.free && q.parent && !seen.has(q.id);) { seen.add(q.id); q = objs.get(q.parent); if (q && !q.del && isPlaced(q) && q.kind !== 'ocean') out.push(q); }
+  return out;
 }
+const inPlace = (objs, p, x, y) => inOutline(p, x, y) && cutters(objs, p).every(a => inOutline(a, x, y));
 
 // The question the whole atlas rests on: what is at this spot?
 // Returns the deepest place there (Beach rather than Summer Island), or null.
@@ -151,26 +157,103 @@ function freeSpot(objs, place, ar, size = 34) {
   return { x: place.x, y: place.y, w, h: w / ar, r: 0 };
 }
 
-// Turn a line drawn with a finger into a place outline.
-function fromStroke(stroke) {
-  const n = 28, seg = [0], pts = stroke.concat([stroke[0]]);
-  for (let i = 1; i < pts.length; i++) seg[i] = seg[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
-  const total = seg[seg.length - 1];
-  if (stroke.length < 8 || !total) return null;
-  const ring = [];
-  for (let k = 0, i = 1; k < n; k++) {
-    const d = total * k / n;
-    while (seg[i] < d) i++;
-    const t = (d - seg[i - 1]) / (seg[i] - seg[i - 1] || 1);
-    ring.push([pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t]);
-  }
-  const xs = ring.map(p => p[0]), ys = ring.map(p => p[1]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-  const w = x1 - x0, h = y1 - y0, x = (x0 + x1) / 2, y = (y0 + y1) / 2;
-  if (!w || !h || polyArea(ring) < w * h * 0.12) return null; // a scribble, not a shape
-  const round = v => Math.round(v * 1e4) / 1e4;
-  return { x, y, w, h, r: 0, pts: ring.map(p => [round((p[0] - x) / w), round((p[1] - y) / h)]) };
+// ---- shaping places ------------------------------------------------
+// A "ring" is a closed line of map points. All shaping works on rings,
+// and shapeFrom() turns the result back into a place.
+const clipper = () => typeof polygonClipping !== 'undefined' ? polygonClipping : require('./clipping.js');
+const ringSize = ring => { const xs = ring.map(p => p[0]), ys = ring.map(p => p[1]); return Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)); };
+const ringOf = place => outline(place).map(([x, y]) => toWorld(place, x * place.w, y * place.h));
+
+// the biggest piece of what the shape library gives back
+function biggest(pieces) {
+  let best = null, size = 0;
+  for (const piece of pieces) { const ring = piece[0].slice(0, -1), a = polyArea(ring); if (a > size) { size = a; best = ring; } }
+  return best;
 }
+// a line that crosses itself leaves loops and tails: keep only the real shape
+function clean(ring) { try { return biggest(clipper().union([ring])) || ring; } catch (_) { return ring; } }
+
+// add points where they are far apart
+function densify(ring, gap) {
+  const out = [];
+  ring.forEach((p, i) => { const q = ring[(i + 1) % ring.length], n = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / gap)); for (let k = 0; k < n; k++) out.push([p[0] + (q[0] - p[0]) * k / n, p[1] + (q[1] - p[1]) * k / n]); });
+  return out;
+}
+// take away points that do not change the shape (Ramer-Douglas-Peucker)
+function thin(ring, tol) {
+  let far = 0, fd = 0; ring.forEach((p, i) => { const d = Math.hypot(p[0] - ring[0][0], p[1] - ring[0][1]); if (d > fd) { fd = d; far = i; } });
+  const pts = [...ring, ring[0]], keep = new Set([0, far]), todo = [[0, far], [far, ring.length]];
+  while (todo.length) {
+    const [a, b] = todo.pop(), [x, y] = pts[a], dx = pts[b][0] - x, dy = pts[b][1] - y, l = Math.hypot(dx, dy) || 1e-9; let m = 0, k = -1;
+    for (let i = a + 1; i < b; i++) { const t = Math.max(0, Math.min(1, ((pts[i][0] - x) * dx + (pts[i][1] - y) * dy) / (l * l))), d = Math.hypot(pts[i][0] - x - t * dx, pts[i][1] - y - t * dy); if (d > m) { m = d; k = i; } }
+    if (m > tol) { keep.add(k); todo.push([a, k], [k, b]); }
+  }
+  return [...keep].filter(i => i < ring.length).sort((a, b) => a - b).map(i => ring[i]);
+}
+// smooth the shaking of a finger
+function calm(line, times = 2) {
+  for (let t = 0; t < times; t++) line = line.map((p, i) => i && i < line.length - 1 ? [0, 1].map(j => (line[i - 1][j] + 2 * p[j] + line[i + 1][j]) / 4) : p);
+  return line;
+}
+
+// ring -> place. detail is the smallest difference worth keeping, in map units
+function shapeFrom(ring, r = 0, detail = 0, raw) {
+  if (!raw) {
+    ring = clean(ring); const s = ringSize(ring); let tol = Math.min(Math.max(detail, s * .0008), s * .012), small = ring;
+    for (let i = 0; i < 12; i++, tol *= 1.4) { small = thin(ring, tol); if (small.length <= 150) break; }
+    ring = densify(small, s * .09);
+  }
+  if (ring.length < 3) return null;
+  const flat = { x: 0, y: 0, r }, loc = ring.map(([x, y]) => toLocal(flat, x, y)), xs = loc.map(p => p[0]), ys = loc.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), w = x1 - x0, h = y1 - y0, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  if (!(w > 0) || !(h > 0)) return null;
+  const [x, y] = toWorld(flat, cx, cy), q = v => raw ? v : Math.round(v * 1e4) / 1e4;
+  return { x, y, w, h, r, pts: loc.map(p => [q((p[0] - cx) / w), q((p[1] - cy) / h)]) };
+}
+
+// Turn a line drawn with a finger into a new place outline.
+function fromStroke(stroke, detail = 0, r = 0) {
+  if (stroke.length < 8) return null;
+  const s = shapeFrom(calm(stroke), r, detail);
+  return s && polyArea(s.pts) >= .12 ? s : null; // less than that is a scribble, not a shape
+}
+
+// Join a drawn loop to a place, or cut it away. Gives a ring, or a word saying why not.
+function combine(place, stroke, add) {
+  if (stroke.length < 4) return 'short';
+  const a = ringOf(place), b = clean(calm(stroke, 1)); if (polyArea(b) < 1e-9) return 'short';
+  let res; try { res = add ? clipper().union([a], [b]) : clipper().difference([a], [b]); } catch (_) { return 'short'; }
+  if (!res.length) return 'all';
+  if (add && res.length > 1) return 'apart';
+  const ring = biggest(res), change = Math.abs(polyArea(ring) - polyArea(a));
+  return change < polyArea(a) * 1e-5 ? (add ? 'inside' : res.some(p => p.length > 1) ? 'hole' : 'missed') : ring;
+}
+
+// Pull the edge: points near the finger follow it, further ones follow less.
+function pullStart(place, x, y, reach) {
+  let ring = ringOf(place), len = 0; ring.forEach((p, i) => { const q = ring[(i + 1) % ring.length]; len += Math.hypot(q[0] - p[0], q[1] - p[1]); });
+  reach = Math.min(reach, len * .3); ring = densify(ring, Math.max(reach / 8, len / 700));
+  const n = ring.length, at = [0]; for (let i = 1; i <= n; i++) at[i] = at[i - 1] + Math.hypot(ring[i % n][0] - ring[i - 1][0], ring[i % n][1] - ring[i - 1][1]);
+  let k = 0, dist = Infinity; ring.forEach((p, i) => { const d = Math.hypot(p[0] - x, p[1] - y); if (d < dist) { dist = d; k = i; } });
+  const pull = ring.map((_, i) => { const d = Math.abs(at[i] - at[k]), t = Math.min(d, at[n] - d) / reach; return t < 1 ? (1 - t * t) ** 2 : 0; });
+  return { ring, pull, dist };
+}
+const pullTo = (g, dx, dy) => g.ring.map((p, i) => g.pull[i] ? [p[0] + dx * g.pull[i], p[1] + dy * g.pull[i]] : p);
+
+// ---- colour ----------------------------------------------------------
+const hexToRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const rgbToHex = c => '#' + c.map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+function rgbToHsl([r, g, b]) {
+  r /= 255; g /= 255; b /= 255; const M = Math.max(r, g, b), m = Math.min(r, g, b), d = M - m, l = (M + m) / 2;
+  const h = !d ? 0 : M === r ? ((g - b) / d + 6) % 6 : M === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, d ? d / (1 - Math.abs(2 * l - 1)) * 100 : 0, l * 100];
+}
+function hslToRgb([h, s, l]) {
+  s /= 100; l /= 100; const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+  return [0, 8, 4].map(n => 255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))));
+}
+const isHex = v => /^#[0-9a-f]{6}$/i.test(v || '');
+const isLight = hex => { const [r, g, b] = hexToRgb(hex); return r * .299 + g * .587 + b * .114 > 140; };
 
 // When a place moves, turns or stretches, everything on it comes along.
 function carry(from, to, o) {
@@ -230,4 +313,4 @@ function matches(objs, props, o, words) { // every word must appear somewhere
 
 const slug = s => fold(s).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'untitled';
 
-if (typeof module !== 'undefined') module.exports = { newId, parseTags, chain, descendants, toLocal, toWorld, smooth, placeAt, freeSpot, fromStroke, carry, newer, exifDate, matches, slug, inPlace, areaOf, shardOf };
+if (typeof module !== 'undefined') module.exports = { newId, parseTags, chain, descendants, toLocal, toWorld, smooth, placeAt, freeSpot, fromStroke, carry, newer, exifDate, matches, slug, inPlace, areaOf, shardOf, shapeFrom, combine, pullStart, pullTo, ringOf, polyArea, clean, hexToRgb, rgbToHex, rgbToHsl, hslToRgb };
