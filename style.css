@@ -96,7 +96,11 @@ main{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;min
 .patch{width:44px;height:40px;border-radius:10px;box-shadow:inset 0 0 0 1px rgb(0 0 0/.18);flex:none}
 #hex{width:112px!important;min-height:40px!important;margin-left:8px}
 .selbar.big2.shaper{width:min(420px,calc(100vw - 20px));padding:8px 10px 10px;gap:8px}
-.tools4{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:var(--soft);padding:4px;border-radius:14px}
+.lands{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.lands button{border:0;background:none;border-radius:11px;min-height:44px;display:grid;place-items:center;padding:0;color:var(--sea2)}
+.lands button:hover{background:var(--soft)}.lands button[aria-pressed=true]{background:var(--sea);color:#fff}
+.selbar.inserter{display:grid;gap:2px;grid-template-columns:minmax(0,1fr);width:min(420px,calc(100vw - 20px));padding:6px}
+.tools4{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;background:var(--soft);padding:4px;border-radius:14px}
 .tools4 button{display:grid;justify-items:center;gap:3px;border:0;background:none;border-radius:11px;padding:7px 2px 6px;font-weight:600;font-size:14px}
 .tools4 button[aria-pressed=true]{background:var(--sea);color:#fff}
 .selbar .say{padding:0 4px;color:var(--mut);font-size:14px}

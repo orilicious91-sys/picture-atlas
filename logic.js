@@ -70,12 +70,20 @@ function toWorld(o, lx, ly) {
 // A place outline is a list of points between -0.5 and 0.5. This rounds it
 // into a smooth closed curve through every point (centripetal Catmull-Rom,
 // which copes with points that are close together in one spot and far apart in another).
-function smooth(pts) {
+// With corners = true, a sharp turn stays sharp (rectangles, stars) and only the curves are rounded.
+function smooth(pts, corners) {
   const n = pts.length, steps = n > 110 ? 3 : n > 60 ? 4 : 6, out = [];
   if (n < 3) return pts.slice();
   const gap = (p, q) => Math.max(1e-6, Math.sqrt(Math.hypot(q[0] - p[0], q[1] - p[1])));
+  const sharp = i => {
+    if (!corners) return false; const [p, q, r] = [pts[(i + n - 1) % n], pts[i % n], pts[(i + 1) % n]];
+    const t = Math.atan2(r[1] - q[1], r[0] - q[0]) - Math.atan2(q[1] - p[1], q[0] - p[0]); return Math.abs(Math.atan2(Math.sin(t), Math.cos(t))) > .6;
+  };
   for (let i = 0; i < n; i++) {
-    const a = pts[(i + n - 1) % n], b = pts[i], c = pts[(i + 1) % n], d = pts[(i + 2) % n], u = gap(a, b), v = gap(b, c), w = gap(c, d);
+    let a = pts[(i + n - 1) % n], b = pts[i], c = pts[(i + 1) % n], d = pts[(i + 2) % n];
+    if (sharp(i)) a = [2 * b[0] - c[0], 2 * b[1] - c[1]]; // leave a corner in a straight line
+    if (sharp(i + 1)) d = [2 * c[0] - b[0], 2 * c[1] - b[1]];
+    const u = gap(a, b), v = gap(b, c), w = gap(c, d);
     const m = [0, 1].map(j => v * ((b[j] - a[j]) / u - (c[j] - a[j]) / (u + v) + (c[j] - b[j]) / v)), q = [0, 1].map(j => v * ((c[j] - b[j]) / v - (d[j] - b[j]) / (v + w) + (d[j] - c[j]) / w));
     for (let k = 0; k < steps; k++) {
       const t = k / steps, t2 = t * t, t3 = t2 * t;
@@ -88,7 +96,7 @@ function smooth(pts) {
 const smoothCache = new WeakMap();
 function outline(place) { // smooth outline, remembered so it is computed once
   let s = smoothCache.get(place.pts);
-  if (!s) smoothCache.set(place.pts, s = smooth(place.pts));
+  if (!s) smoothCache.set(place.pts, s = smooth(place.pts, place.cor));
   return s;
 }
 
@@ -332,7 +340,7 @@ function showValue(prop, v) { // a property value as plain text
 
 function matches(objs, props, o, words) { // every word must appear somewhere
   if (!words.length) return true;
-  const hay = fold([o.id, o.name, o.note, ...(o.tags || []), ...chain(objs, o).map(p => p.name), ...props.map(p => showValue(p, (o.props || {})[p.id]))].join(' '));
+  const hay = fold([o.id, o.name, o.form, o.note, ...(o.tags || []), ...chain(objs, o).map(p => p.name), ...props.map(p => showValue(p, (o.props || {})[p.id]))].join(' '));
   return words.every(w => hay.includes(w));
 }
 

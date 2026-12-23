@@ -15,13 +15,33 @@ const hasEdge = p => p.edge ?? p.kind === 'outline';
 
 const SHAPES = { rect: 'Rectangle', round: 'Rounded', polaroid: 'Polaroid', circle: 'Circle', arch: 'Arch', heart: 'Heart', star: 'Star', hex: 'Hexagon', diamond: 'Diamond', drop: 'Drop', cloud: 'Cloud', wave: 'Wave' };
 
+// Shapes you can insert as a place, with their proportions (width / height).
+const LANDS = { rect: ['Rectangle', 1.45], square: ['Square', 1], round: ['Rounded', 1.45], circle: ['Circle', 1], oval: ['Oval', 1.5], triangle: ['Triangle', 1.15], diamond: ['Diamond', 1], hex: ['Hexagon', 1.15], star: ['Star', 1.05], heart: ['Heart', 1.08], drop: ['Drop', .78], cloud: ['Cloud', 1.45], arch: ['Arch', .8], wave: ['Wave', 1.5] };
+
+// The same shape as a line of points instead of a drawing: a stand-in for the
+// canvas that writes down where the pen goes.
+function shapeRing(shape, w, h) {
+  const out = [], to = (x, y) => { const l = out[out.length - 1]; if (!l || Math.hypot(l[0] - x, l[1] - y) > 1e-6) out.push([x, y]); };
+  const pen = {
+    beginPath() { }, closePath() { }, moveTo: to, lineTo: to,
+    rect(x, y, a, b) { to(x, y); to(x + a, y); to(x + a, y + b); to(x, y + b); },
+    ellipse(x, y, rx, ry, _, a0, a1) { const n = Math.max(8, Math.round(48 * (a1 - a0) / TAU)); for (let i = 0; i <= n; i++) { const t = a0 + (a1 - a0) * i / n; to(x + rx * Math.cos(t), y + ry * Math.sin(t)); } },
+    roundRect(x, y, a, b, k) { for (const [cx, cy, t] of [[x + a - k, y + k, -TAU / 4], [x + a - k, y + b - k, 0], [x + k, y + b - k, TAU / 4], [x + k, y + k, TAU / 2]]) this.ellipse(cx, cy, k, k, 0, t, t + TAU / 4); },
+    bezierCurveTo(a, b, c, d, x, y) { const [px, py] = out[out.length - 1]; for (let i = 1; i <= 14; i++) { const t = i / 14, u = 1 - t; to(u ** 3 * px + 3 * u * u * t * a + 3 * u * t * t * c + t ** 3 * x, u ** 3 * py + 3 * u * u * t * b + 3 * u * t * t * d + t ** 3 * y); } }
+  };
+  shapePath(pen, shape, w, h);
+  const a = out[0], b = out[out.length - 1]; if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6) out.pop();
+  return out;
+}
+
 // Adds the outline of a shape, w by h, centred on 0,0. Also used for the buttons.
 function shapePath(c, shape, w, h) {
   const a = w / 2, b = h / 2, X = v => v * a, Y = v => v * b;
   c.beginPath();
   switch (shape) {
-    case 'rect': case 'polaroid': c.rect(-a, -b, w, h); return;
-    case 'circle': c.ellipse(0, 0, a, b, 0, 0, TAU); break;
+    case 'rect': case 'square': case 'polaroid': c.rect(-a, -b, w, h); return;
+    case 'triangle': c.moveTo(0, -b); c.lineTo(a, b); c.lineTo(-a, b); break;
+    case 'circle': case 'oval': c.ellipse(0, 0, a, b, 0, 0, TAU); break;
     case 'arch': { const k = Math.min(b * 2, a); c.moveTo(-a, b); c.lineTo(-a, -b + k); c.ellipse(0, -b + k, a, k, 0, Math.PI, TAU); c.lineTo(a, b); break; }
     case 'heart': c.moveTo(0, b); c.bezierCurveTo(X(-.5), Y(.55), X(-1), Y(.15), X(-1), Y(-.38)); c.bezierCurveTo(X(-1), Y(-1.12), X(-.2), Y(-1.2), 0, Y(-.55)); c.bezierCurveTo(X(.2), Y(-1.2), X(1), Y(-1.12), X(1), Y(-.38)); c.bezierCurveTo(X(1), Y(.15), X(.5), Y(.55), 0, b); break;
     case 'star': for (let i = 0; i < 10; i++) { const k = i % 2 ? .52 : 1, t = -Math.PI / 2 + i * Math.PI / 5; c.lineTo(X(Math.cos(t) * k * 1.05), Y(Math.sin(t) * k * 1.05 + .05)); } break;
@@ -173,6 +193,8 @@ const MapView = (() => {
       const nid = NAME + p.id, mine = sels.includes(nid), moving = temp.get(nid); if (mine) a = 1; // a name you hold never fades
       if (p.nn || !p.name || a <= .02 || !onScreen(p) || (mode === 'shape' && p.id === shaping.id)) { nameBox.delete(p.id); continue; }
       const [ax, ay] = p.nx != null ? [p.nx, p.ny] : anchor(p, kids, onPlace.get(p.id) || []), where = moving ? [moving.x, moving.y] : toWorld(p, ax * p.w, ay * p.h), [x, y] = toScreen(...where);
+      // a name does not show through something lying on top of its place
+      if (!mine && places.some((q, j) => j > places.indexOf(p) && opacityOf(q) > .5 && inPlace(objs, q, ...where) && !chain(objs, q).some(u => u.id === p.id))) { nameBox.delete(p.id); continue; }
       const grow = (p.nk || 1) * (moving ? moving.w / moving.w0 : 1), turn = moving ? moving.r : p.nr || 0;
       const fs = (deep ? clamp(size * .12, 13, 21) : clamp(size * .09, 16, 30)) * grow;
       c.font = `italic 600 ${fs}px Fraunces, Georgia, serif`;
@@ -247,10 +269,23 @@ const MapView = (() => {
   const WHY = { short: 'Draw a longer line', apart: 'Your line has to touch the place', inside: 'That is already part of it. Draw past the edge', hole: 'Start and end the cut outside the edge', missed: 'Your line has to cross the place', all: 'That would remove the whole place. Use Delete for that' };
   function strokeDone(line) {
     const o = get(shaping.id), fine = .7 / View.s; if (!o || !line) return;
-    if (shaping.tool === 'redraw') { const g = fromStroke(line, fine, o.r || 0); return g ? reshape(o.id, g) : cb.toast('Draw the whole outline in one closed loop', false); }
+    if (shaping.tool === 'redraw') { const g = fromStroke(line, fine, o.r || 0); return g ? reshape(o.id, { ...g, cor: false, form: null }) : cb.toast('Draw the whole outline in one closed loop', false); }
     const ring = combine(o, line, shaping.tool === 'add');
     if (typeof ring === 'string') return cb.toast(WHY[ring], false);
     return reshape(o.id, shapeFrom(ring, o.r || 0, fine));
+  }
+
+  // a ready-made shape in the middle of the screen, or in place of an outline you already have
+  function landShape(kind, old) {
+    const k = LANDS[kind][1]; let w, h, x, y, r = 0;
+    if (old) { const a = Math.sqrt(old.w * old.h * k); w = a; h = a / k; ({ x, y } = old); r = old.r || 0; }
+    else {
+      const low = Math.max(128, cb.deck ? cb.deck() + 34 : 0), room = Math.max(120, H - 66 - low), s = Math.min(W * .5, room * .6) / View.s; w = k >= 1 ? s : s * k; h = k >= 1 ? s / k : s;
+      [x, y] = toMap(W / 2, 66 + room / 2);
+      while (live('place').some(o => isPlaced(o) && Math.hypot(o.x - x, o.y - y) < w * .04)) { x += w * .1; y += w * .1; } // not exactly on top of the last one
+    }
+    const flat = { x, y, r };
+    return { ...shapeFrom(shapeRing(kind, w, h).map(([a, b]) => toWorld(flat, a, b)), r), cor: true, form: LANDS[kind][0] };
   }
 
   let shown = [], shownPlaces = [], counts = new Map(), onPlace = new Map(), stale = true;
@@ -378,7 +413,7 @@ const MapView = (() => {
       let p = placeAt(mapNow, o.x, o.y, o.t === 'place' ? new Set([o.id, ...descendants(S.objs, o.id).map(k => k.id)]) : null);
       if (o.t === 'place') while (p && areaOf(p) < areaOf(o)) p = p.parent && mapNow.get(p.parent);
       const pid = p ? p.id : null;
-      if (pid !== (get(o.id)?.parent || null)) { o.parent = pid; words.add(p ? `Now on ${p.name}` : 'Not on a place now'); }
+      if (pid !== (get(o.id)?.parent || null)) { o.parent = pid; words.add(p ? `Now on ${p.name || p.form || 'a place'}` : 'Not on a place now'); }
     }
     const done = save(list); temp.clear(); redraw(); // the new version is in memory at once
     if (words.size === 1) cb.toast && cb.toast([...words][0]);
@@ -430,6 +465,7 @@ const MapView = (() => {
       if (mode === 'draw') { drawing = [toMap(...p)]; act = { kind: 'draw' }; return; }
       if (mode === 'shape') {
         const o = get(shaping.id); if (!o) return;
+        if (shaping.tool === 'shapes') { act = { kind: 'pan' }; return; }
         if (shaping.tool !== 'pull') { drawing = [toMap(...p)]; act = { kind: 'draw' }; return; }
         const g = pullStart(o, ...toMap(...p), shaping.reach / View.s);
         act = g.dist * View.s < Math.max(30, shaping.reach * .6) ? { kind: 'pull', g, p, o } : { kind: 'pan' };
@@ -595,6 +631,7 @@ const MapView = (() => {
     setTurnLock(on) { turnLock = on; setting.set('turnLock', on); cb.select && cb.select(); redraw(); },
     editShape(id) { shaping.id = id; shaping.tool = 'pull'; this.setMode('shape'); show([get(id)], .8); },
     get shaping() { return shaping; }, setTool(t) { shaping.tool = t; cb.select && cb.select(); redraw(); }, setReach(n) { shaping.reach = n; setting.set('reach', n); shaping.at = [W / 2, H * .4]; redraw(); clearTimeout(nudT); nudT = setTimeout(() => { shaping.at = null; redraw(); }, 700); },
+    landShape, becomeShape(kind) { const o = get(shaping.id); return o && reshape(o.id, landShape(kind, o)); },
     ground, tryColour(v) { tryColour = v; redraw(); }, tryFill(v) { tryFill = v; redraw(); },
     nudge, flush, reveal, setOpen() { redraw(); },
     measure() { const o = subject(); return o ? { size: Math.round(o.w / refW * 100), angle: ((Math.round((o.r || 0) * 180 / Math.PI) % 360) + 360) % 360 } : null; },

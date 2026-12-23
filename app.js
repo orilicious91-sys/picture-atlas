@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const nameOf = o => o.name || 'Untitled';
+const nameOf = o => o.name || o.form || 'Untitled'; // a shape without a name is called Rectangle, Circle...
 const swatch = p => `<span class="sw" style="--k:${colourOf(p)}${Math.round(opacityOf(p) * 255).toString(16).padStart(2, '0')};--k2:${colourOf(p)}"></span>`;
 const fmtDate = d => { const [y, m, n] = d.split('-').map(Number); return new Date(y, m - 1, n).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); };
 const size = b => b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
@@ -179,7 +179,7 @@ function drawOverview(el) {
   const top = panelFor === 'all' ? el.scrollTop : 0, n = countPics(), loose = live('photo').filter(o => isPlaced(o) && !get(o.parent)), row = (id, pic, name, small, d = 0) => `<button type="button" data-see="${id}" style="--d:${d}">${pic}<span>${esc(name)}</span><small>${small || ''}</small></button>`;
   const places = placeTree();
   el.innerHTML = `<div class="phead"><b class="ptitle">On the map</b><button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button></div>
-  <div class="pbody"><div class="sec"><h3>Places</h3>${places.length ? `<div class="side flat">${places.map(([p, d]) => row(p.id, swatch(p), nameOf(p), n.get(p.id), d)).join('')}</div>` : '<p class="hint">No places yet. Press “Draw a place” to make one.</p>'}</div>
+  <div class="pbody"><div class="sec"><h3>Places</h3>${places.length ? `<div class="side flat">${places.map(([p, d]) => row(p.id, swatch(p), nameOf(p), n.get(p.id), d)).join('')}</div>` : '<p class="hint">No places yet. Press “New place” to make one.</p>'}</div>
     ${loose.length ? `<div class="sec"><h3>Pictures not on a place</h3><div class="side flat">${loose.slice(0, 40).map(o => row(o.id, thumb(o), nameOf(o))).join('')}</div></div>` : ''}
     <div class="sec"><h3>My grounds</h3>${grounds().length ? `<div class="side flat">${grounds().map(g => `<button type="button" data-ground-edit="${g.id}">${swatch(g)}<span>${esc(g.name)}</span><small>${users(g).length || ''}</small></button>`).join('')}</div>` : '<p class="hint">Open a place, choose its colour, and press Register to keep that ground for later.</p>'}</div>
     <div class="acts"><button type="button" class="btn sm" data-do="paint">${ic('palette', 17)}Background colour</button></div></div>`;
@@ -251,7 +251,7 @@ function drawPanel() {
   <div class="pbody">
     ${photo ? `<button type="button" class="big" data-do="light" aria-label="Full size"><img alt="" id="bigimg" ${S.have.has(o.id) ? '' : 'hidden'}>${S.have.has(o.id) ? '' : '<div class="wait">This picture is still on its way from your other device.</div>'}</button>`
       : `<button type="button" class="ground" data-do="colourit" style="--k:${colourOf(o)}" aria-label="Change the colour"><span>${ic('palette', 17)}Change the colour</span></button>`}
-    <div><textarea class="title" data-f="name" rows="1" aria-label="Name">${esc(o.name)}</textarea><nav class="crumbs" aria-label="Where it is">${crumbs}</nav></div>
+    <div><textarea class="title" data-f="name" rows="1" aria-label="Name" placeholder="${photo ? 'Name' : 'Name this place'}">${esc(o.name)}</textarea><nav class="crumbs" aria-label="Where it is">${crumbs}</nav></div>
     ${photo ? '' : `<div class="sec"><h3>My grounds</h3><div class="kinds">${groundButtons(o)}<button type="button" data-do="register">${ic('bookmark-plus', 22)}<span>Register this ground</span></button></div>${get(o.gid) && !sameLook(o, get(o.gid)) ? `<button type="button" class="btn sm" style="margin-top:8px" data-do="regupdate">${ic('refresh-cw', 17)}Save these changes to ${esc(get(o.gid).name)}</button>` : ''}</div>`}
     <div class="props">
       ${fixed('map-pin', photo ? 'Place' : 'Inside', `<select data-f="parent" aria-label="Place">${placeOptions(o.parent, skip, photo ? `<option value="" ${!o.parent ? 'selected' : ''}>${isPlaced(o) ? 'Not on a place' : 'Inbox'}</option>${isPlaced(o) ? '<option value="inbox">Inbox (take off the map)</option>' : ''}` : '<option value="">Nothing, it stands alone</option>')}</select>`)}
@@ -290,9 +290,10 @@ async function showBig(id) {
   if (bigFor !== id) { const row = await dbGet('img', id); if (openId !== id || !row) return; if (bigUrl) URL.revokeObjectURL(bigUrl); bigUrl = URL.createObjectURL(row.full); bigFor = id; }
   const i = $('#bigimg'); if (i) i.src = bigUrl;
 }
+const landButtons = now => `<div class="lands">${Object.entries(LANDS).map(([k, [n]]) => `<button type="button" data-land="${k}" aria-label="${n}" title="${n}" ${now ? `aria-pressed="${now === n}"` : ''}><canvas width="60" height="60" style="width:30px;height:30px" data-draw="${k}"></canvas></button>`).join('')}</div>`;
 const shapeButtons = now => Object.entries(SHAPES).map(([k, n]) => `<button type="button" data-shape="${k}" aria-pressed="${now === k}" aria-label="${n}" title="${n}"><canvas width="60" height="60" style="width:30px;height:30px" data-draw="${k}"></canvas></button>`).join('');
 function drawShapeIcons(root) {
-  $$('canvas[data-draw]', root).forEach(cv => { const c = cv.getContext('2d'), k = cv.dataset.draw; c.setTransform(1, 0, 0, 1, 30, 30); c.fillStyle = getComputedStyle(cv).color; if (k === 'polaroid') { c.fillRect(-22, -26, 44, 52); c.clearRect(-17, -21, 34, 32); } else { shapePath(c, k, 50, k === 'rect' || k === 'round' || k === 'wave' || k === 'cloud' ? 38 : 48); c.fill(); } });
+  $$('canvas[data-draw]', root).forEach(cv => { const c = cv.getContext('2d'), k = cv.dataset.draw; c.setTransform(1, 0, 0, 1, 30, 30); c.fillStyle = getComputedStyle(cv).color; if (k === 'polaroid') { c.fillRect(-22, -26, 44, 52); c.clearRect(-17, -21, 34, 32); } else { if (LANDS[k]) { const q = LANDS[k][1], m = k === 'square' ? 42 : 50; shapePath(c, k, q < 1 ? m * q : m, q < 1 ? m : m / q); } else shapePath(c, k, 50, 48); c.fill(); } });
 }
 
 const panel = $('#panel');
@@ -474,8 +475,8 @@ function drawDeck() {
   $('#paint').hidden = !painting; if (painting) { bar.hidden = tray.hidden = modes.hidden = true; return; }
   if (m === 'shape') return drawShapeBar(bar, tray, modes);
   bar.classList.remove('shaper'); bar.hidden = m === 'explore'; modes.hidden = m === 'arrange' && (n > 0 || MapView.several);
-  bar.classList.toggle('big2', modes.hidden);
-  if (m === 'draw') bar.innerHTML = '<p>Draw the outline of a place with one finger. Two fingers zoom.</p>';
+  bar.classList.toggle('big2', modes.hidden); bar.classList.toggle('inserter', m === 'draw');
+  if (m === 'draw') bar.innerHTML = `<p>Tap a shape to insert it, or draw your own outline with one finger.</p>${landButtons()}`;
   else if (!modes.hidden) bar.innerHTML = '<p>Tap anything, or draw a loop around several. Two fingers move the map.</p>';
   else {
     const named = n === 1 && ids[0].startsWith('N:') && get(ids[0].slice(2)), kind = t => n > 0 && !named && ids.every(id => get(id).t === t), pics = kind('photo'), lands = kind('place'), lock = !named && MapView.locked, v = MapView.measure() || { size: 100, angle: 0 };
@@ -484,7 +485,7 @@ function drawDeck() {
     const list = named ? [t('namereset', 'refresh-cw', 'Reset', null, 'Put the name back'), t('delsel', 'trash-2', 'Hide', null, 'Hide the name')]
       : lock ? [t('lock', 'lock', 'Unlock')]
       : [t('several', 'list-checks', 'Several', MapView.several, 'Pick several things'), ...(!n ? [] : [
-        lands && t('colour', 'palette', 'Colour'), lands && o && t('shapesel', 'blend', 'Shape', null, 'Edit the shape'), lands && o && !o.nn && t('nameit', 'type', 'Name', null, 'Pick up its name'),
+        lands && t('colour', 'palette', 'Colour'), lands && o && t('shapesel', 'blend', 'Shape', null, 'Edit the shape'), lands && o && !(o.nn && o.name) && t('nameit', 'type', 'Name', null, o.name ? 'Pick up its name' : 'Give it a name'),
         pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), t('fliph', 'flip-vertical-2', 'Mirror', null, 'Mirror left to right'), t('flipv', 'flip-horizontal-2', 'Flip', null, 'Flip upside down'), t('dup', 'copy-plus', 'Copy', null, 'Duplicate'),
         t('front', 'bring-to-front', 'Front', null, 'Bring to front'), t('behind', 'send-to-back', 'Back', null, 'Send to back'), t('turnlock', 'rotate-cw', 'Turning', !MapView.turnLock, MapView.turnLock ? 'Turning is off' : 'Turning is on'), t('lock', 'lock-open', 'Lock', null, 'Lock in place'), t('delsel', 'trash-2', 'Delete')])].filter(Boolean);
     const tools = shapesOpen && pics ? `<div class="shapes">${shapeButtons(o ? o.shape || 'round' : '')}</div>` : `<div class="toolrow" style="--n:${list.length > 6 ? Math.ceil(list.length / 2) : Math.max(4, list.length)}">${list.join('')}</div>`;
@@ -499,16 +500,18 @@ function drawDeck() {
 }
 $('#map').addEventListener('pointerdown', () => { if (MapView.mode === 'draw' || MapView.mode === 'shape') $('#toast').hidden = true; }, true);
 // the bar for changing the outline of a place
-const TOOLS = { pull: ['move', 'Pull', 'Drag the edge. Zoom in to change small details.'], add: ['plus', 'Add', 'Start inside, draw outwards, and come back in.'], cut: ['scissors', 'Cut', 'Circle the part to remove, crossing the edge.'], redraw: ['pencil-line', 'Redraw', 'Draw the whole outline again in one loop.'] };
+const TOOLS = { pull: ['move', 'Pull', 'Drag the edge. Zoom in to change small details.'], add: ['plus', 'Add', 'Start inside, draw outwards, and come back in.'], cut: ['scissors', 'Cut', 'Circle the part to remove, crossing the edge.'], redraw: ['pencil-line', 'Redraw', 'Draw the whole outline again in one loop.'], shapes: ['shapes', 'Shapes', 'Tap a shape to turn the whole place into it.'] };
 function drawShapeBar(bar, tray, modes) {
   const s = MapView.shaping, o = get(s.id); if (!o) return MapView.setMode('explore');
   if (bar.classList.contains('shaper') && document.activeElement?.id === 'reach') document.activeElement.blur();
-  const up = chain(S.objs, o).pop(); tray.hidden = modes.hidden = true; bar.hidden = false; bar.classList.add('big2', 'shaper');
+  const up = chain(S.objs, o).pop(); tray.hidden = modes.hidden = true; bar.hidden = false; bar.classList.remove('inserter'); bar.classList.add('big2', 'shaper');
   bar.innerHTML = `<div class="r1"><span class="ttl">${esc(nameOf(o))}</span><span class="gap"></span><button type="button" class="btn sm pri" data-do="done">Done</button></div>
     <div class="tools4">${Object.entries(TOOLS).map(([k, [i, n]]) => `<button type="button" data-tool="${k}" aria-pressed="${s.tool === k}">${ic(i)}${n}</button>`).join('')}</div>
     <p class="say">${TOOLS[s.tool][2]}</p>
+    ${s.tool === 'shapes' ? landButtons() : ''}
     ${s.tool === 'pull' ? `<label class="slide"><span>How much follows</span><input type="range" id="reach" min="20" max="200" value="${s.reach}"></label>` : ''}
     ${up ? `<label class="slide"><input type="checkbox" id="free" ${o.free ? 'checked' : ''}><span>May stick out of ${esc(nameOf(up))}</span></label>` : ''}`;
+  drawShapeIcons(bar);
 }
 $('#selbar').addEventListener('input', e => { if (e.target.id === 'reach') MapView.setReach(+e.target.value); });
 $('#selbar').addEventListener('change', e => { if (e.target.id === 'free') patch(MapView.shaping.id, { free: e.target.checked }); });
@@ -609,6 +612,20 @@ async function placeHere(ids) {
   else { const s = 90 / MapView.view.s; await save(ids.map((id, i) => { const o = get(id), a = o.ar || 1, w = a >= 1 ? s : s * a, c = Math.ceil(Math.sqrt(ids.length)); return { ...o, parent: null, x: x + (i % c - (c - 1) / 2) * s * 1.15, y: y + (Math.floor(i / c) - (c - 1) / 2) * s * 1.15, w, h: w / a, r: 0, z: topZ() }; })); toast('Placed on the map', { undo: true }); }
   if (ids.length === 1) { const o = get(ids[0]); if (Math.max(o.w, o.h) * MapView.view.s < 40) MapView.show([o], .3); }
 }
+// the place an outline lies on, if that one is bigger
+function under(s) { let up = placeAt(S.objs, s.x, s.y); while (up && areaOf(up) < areaOf(s)) up = get(up.parent); return up || null; }
+async function createPlace(s, up, more) {
+  const id = newId('L', S.objs), p = { id, t: 'place', color: setting.get('fill', '#ffd166'), parent: up ? up.id : null, ...s, z: Math.max(0, ...live('place').map(q => q.z || 0)) + 1, tags: [], props: {}, note: '', added: Date.now(), ...more };
+  // pictures already lying on this ground now belong to it
+  const after = new Map(S.objs).set(id, p), adopt = live('photo').filter(o => isPlaced(o) && !o.back && inOutline(p, o.x, o.y) && placeAt(after, o.x, o.y)?.id === id).map(o => ({ ...o, parent: id }));
+  await save([p, ...adopt]); MapView.hold(id); return p;
+}
+// insert a ready-made shape; it keeps its full outline even when it hangs over an island's edge
+async function insertShape(kind) {
+  const s = MapView.landShape(kind), p = await createPlace(s, under(s), { name: '', free: true });
+  drawDeck(); toast(`${p.form} inserted`, { undo: true });
+}
+
 Object.assign(MapView.on, {
   tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); if (o) openPage(o.id); else if (openId) go('map'); },
   select: () => { queueMicrotask(followPick); shapesOpen = false; if (MapView.mode === 'arrange' && MapView.sels.length) setting.set('knowsHold', true); drawDeck(); },
@@ -617,14 +634,12 @@ Object.assign(MapView.on, {
   ready: () => { if (!setting.get('view')) MapView.showAll(true); },
   async drawn(s) {
     if (!s) return toast('Draw a closed loop, like a small island');
-    const now = placeAt(S.objs, s.x, s.y); let up = now; while (up && areaOf(up) < polyArea(smooth(s.pts)) * s.w * s.h) up = get(up.parent);
+    const up = under(s);
     const f = await ask('New place', `<label class="f">Name<input type="text" name="name" required placeholder="${up ? 'Hidden cove' : 'Winter island'}" autocomplete="off"></label>
       <p class="hint">${up ? 'It will be inside ' + esc(nameOf(up)) + '.' : 'It will stand alone.'}</p>`, 'Create');
     if (!f) return;
-    const id = newId('L', S.objs), p = { id, t: 'place', name: f.get('name').trim() || 'New place', color: setting.get('fill', '#ffd166'), parent: up ? up.id : null, ...s, z: Math.max(0, ...live('place').map(q => q.z || 0)) + 1, tags: [], props: {}, note: '', added: Date.now() };
-    // pictures already lying on this ground now belong to it
-    const after = new Map(S.objs).set(id, p), adopt = live('photo').filter(o => isPlaced(o) && !o.back && inOutline(p, o.x, o.y) && placeAt(after, o.x, o.y)?.id === id).map(o => ({ ...o, parent: id }));
-    await save([p, ...adopt]); MapView.hold(id); openPaint([id]); drawDeck(); MapView.reveal(); toast(`${p.name} created. Choose its colour`);
+    const p = await createPlace(s, up, { name: f.get('name').trim() || 'New place' });
+    openPaint([p.id]); drawDeck(); MapView.reveal(); toast(`${p.name} created. Choose its colour`);
   }
 });
 const q = $('#q'), hits = $('#hits');
@@ -731,7 +746,10 @@ const DO = {
   paintreset: async () => { if (get(BACKGROUND)) await removeObjects([BACKGROUND]); MapView.tryColour(null); readColour(); showPaint(); },
   colour: () => { openPaint(MapView.sels); drawDeck(); MapView.reveal(); },
   colourit: () => { const o = get(openId); go('map', wide() ? o.id : null); setTimeout(() => { MapView.hold(o.id); openPaint([o.id]); drawDeck(); MapView.show([o], .8); }, 60); },
-  nameit: () => MapView.holdName(MapView.sels[0]), namereset: () => { const p = get(MapView.sels[0].slice(2)); MapView.hold(p.id); return save([{ ...p, nx: null, ny: null, nk: 1, nr: 0 }]); },
+  nameit: async () => {
+    const o = get(MapView.sels[0]); if (o.name) return MapView.holdName(o.id);
+    const f = await ask('Name this place', '<label class="f">Name<input type="text" name="name" required maxlength="80" autocomplete="off"></label>'), name = f?.get('name').trim(); if (name) await patch(o.id, { name, nn: false });
+  }, namereset: () => { const p = get(MapView.sels[0].slice(2)); MapView.hold(p.id); return save([{ ...p, nx: null, ny: null, nk: 1, nr: 0 }]); },
   shapeit: () => editShape(openId), shapesel: () => editShape(MapView.sels[0]),
   done: () => { shapesOpen = false; MapView.setMode('explore'); },
   several: () => MapView.setSeveral(!MapView.several), turnlock: () => MapView.setTurnLock(!MapView.turnLock),
@@ -757,6 +775,7 @@ document.addEventListener('click', e => {
   if (d.do) return DO[d.do]();
   if (d.mode) { trayOpen = false; shapesOpen = false; if (openId && innerWidth <= 820) go('map'); MapView.setMode(MapView.mode === d.mode && d.mode !== 'explore' ? 'explore' : d.mode); return drawDeck(); }
   if (d.tool) return MapView.setTool(d.tool);
+  if (d.land) return MapView.mode === 'shape' ? MapView.becomeShape(d.land) : insertShape(d.land);
   if (d.see) { const o = get(d.see); pin(wide()); MapView.setMode('explore'); go('map', o.id); return void requestAnimationFrame(() => locate(o)); }
   if (d.groundEdit) return editGround(d.groundEdit);
   if (d.ground && b.closest('#panel')) return wearGround(d.ground, [openId]);
