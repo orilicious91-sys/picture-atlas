@@ -4,7 +4,7 @@
 //
 // Everything in the atlas is one "object":
 //   a picture  { id:'P-7K3QX', t:'photo', name, parent, x, y, w, h, r, tags, props, ... }
-//   a place    { id:'L-9ABCD', t:'place', name, parent, x, y, w, h, r, pts, kind, ... }
+//   a place    { id:'L-9ABCD', t:'place', name, parent, x, y, w, h, r, pts, color, ... }
 //   a property { id:'F-2MNPQ', t:'prop',  name, type, on, options }
 // "parent" is the ID of the place it sits in. x, y is its centre on
 // the map, w and h its size, r its rotation (in radians).
@@ -263,6 +263,30 @@ function carry(from, to, o) {
   return { ...o, x, y, w: o.w * k, h: o.h * k, r: (o.r || 0) + (to.r || 0) - (from.r || 0) };
 }
 
+// Mirror something, seen from the middle of what is picked up (f).
+// "image" says whether a picture itself is mirrored, or only where it stands.
+function mirror(f, o, sideways, image) {
+  let [lx, ly] = toLocal(f, o.x, o.y); if (sideways) lx = -lx; else ly = -ly;
+  const [x, y] = toWorld(f, lx, ly), out = { ...o, x, y, r: 2 * (f.r || 0) - (o.r || 0) };
+  if (o.t === 'place') { out.pts = o.pts.map(([a, b]) => sideways ? [-a, b] : [a, -b]); if (o.nx != null) sideways ? out.nx = -o.nx : out.ny = -o.ny; }
+  else if (image) sideways ? out.fx = !o.fx : out.fy = !o.fy;
+  return out;
+}
+
+// What a loop drawn on the map catches. Pictures count when their middle is inside;
+// a place only when all of it is, so you can circle pictures on an island without taking the island.
+function caught(objs, loop) {
+  const out = [];
+  for (const o of objs.values()) {
+    if (o.del || o.lock || !isPlaced(o)) continue;
+    if (o.t === 'photo') { if (o.back ? [[-1, -1], [1, -1], [1, 1], [-1, 1]].every(([a, b]) => inPolygon(loop, ...toWorld(o, a * o.w / 2, b * o.h / 2))) : inPolygon(loop, o.x, o.y)) out.push(o.id); }
+    else if (o.t === 'place') { const ring = ringOf(o); if (ring.filter(p => inPolygon(loop, ...p)).length >= ring.length * .97) out.push(o.id); }
+  }
+  return out;
+}
+// What stands on a picked-up place comes along anyway, so it is not picked twice.
+const withoutInner = (objs, ids) => { const set = new Set(ids); return ids.filter(id => { const o = objs.get(id); return !o || !chain(objs, o).some(p => set.has(p.id)); }); };
+
 // ---- merging two devices ------------------------------------------
 // Every object carries "up", the moment it last changed. When the phone
 // and the computer disagree, the most recent change of that object wins.
@@ -313,4 +337,4 @@ function matches(objs, props, o, words) { // every word must appear somewhere
 
 const slug = s => fold(s).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'untitled';
 
-if (typeof module !== 'undefined') module.exports = { newId, parseTags, chain, descendants, toLocal, toWorld, smooth, placeAt, freeSpot, fromStroke, carry, newer, exifDate, matches, slug, inPlace, areaOf, shardOf, shapeFrom, combine, pullStart, pullTo, ringOf, polyArea, clean, hexToRgb, rgbToHex, rgbToHsl, hslToRgb };
+if (typeof module !== 'undefined') module.exports = { newId, parseTags, chain, descendants, toLocal, toWorld, smooth, placeAt, freeSpot, fromStroke, carry, newer, exifDate, matches, slug, inPlace, areaOf, shardOf, shapeFrom, combine, pullStart, pullTo, ringOf, polyArea, clean, mirror, caught, withoutInner, hexToRgb, rgbToHex, rgbToHsl, hslToRgb };
