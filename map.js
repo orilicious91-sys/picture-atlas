@@ -545,7 +545,7 @@ const MapView = (() => {
     if (mode !== 'arrange') return cb.tap && cb.tap(o);
     if (several) { if (o) setSels(sels.includes(o.id) ? sels.filter(i => i !== o.id) : [...sels, o.id]); return; }
     if (ph && !sels.includes(ph.id) && sels.length && nearSel(px, py)) return setSels([ph.id]); // a picture on the island you hold
-    if (byHold) { if (nearSel(px, py)) return; byHold = false; mode = 'explore'; return setSels([]); } // tap elsewhere: done
+    if (byHold) { if (nearSel(px, py)) return; byHold = false; mode = 'explore'; setSels([]); return !o && cb.tap ? cb.tap(null) : undefined; } // tap elsewhere: done
     setSels(o ? [o.id] : []);
   }
   function hover(px, py) {
@@ -584,6 +584,7 @@ const MapView = (() => {
     setMode(m) { flush(); mode = m; byHold = false; several = false; drawing = null; temp.clear(); canvas.style.cursor = ''; if (m !== 'arrange') setSels([]); else setSels(sels); },
     select(id) { flush(); several = false; setSels(id ? [].concat(id) : []); },
     hold(ids) { flush(); mode = 'arrange'; byHold = true; several = false; setSels([].concat(ids)); }, // pick up, and let go with a tap elsewhere
+    get focus() { return mode === 'shape' ? shaping.id : sels.length === 1 ? sels[0].replace(NAME, '') : null; }, // the one thing being worked on
     holdName(id) { this.hold(NAME + id); },
     flip(sideways) { // mirror everything picked up, with whatever stands on it
       flush(); const f = subject(true); if (!f || locked()) return;

@@ -143,7 +143,7 @@ function route() {
   const m = /^#(map|library|data)(?:@([\w-]+))?(?:\/([\w-]+))?/.exec(location.hash) || [0, 'map'];
   const v = m[1], was = view; view = v; if (v === 'library') folder = m[2] || 'all';
   openId = m[3] && get(m[3]) ? m[3] : null;
-  document.body.dataset.view = v;
+  document.body.dataset.view = v; if (!wide()) pinned = false; // on a phone the panel covers the map, so moving on closes it
   for (const n of ['map', 'library', 'data']) $('#v-' + n).hidden = n !== v;
   $$('.top nav a').forEach(a => a.dataset.v === v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   if (was !== v) picked.clear(), picking = false;
@@ -159,6 +159,60 @@ function draw() {
 // ---- the page of one object ----------------------------------------------
 const TYPES = { text: ['Text', 'type'], number: ['Number', 'hash'], date: ['Date', 'calendar'], choice: ['Choice', 'list'], check: ['Yes or no', 'square-check'], rating: ['Rating', 'star'], link: ['Link', 'link'] };
 let panelFor = null, panelStale = false;
+// pinned: you opened the panel with its button. It then stays, and follows what you pick up.
+const wide = () => innerWidth > 820;
+let pinned = wide() && setting.get('panel', false);
+function pin(on) { pinned = on; if (wide()) setting.set('panel', on); }
+function togglePanel() {
+  if (!$('#panel').hidden) { pin(false); return go(view, null, folder); }
+  const id = MapView.focus && get(MapView.focus) ? MapView.focus : null; if (!wide()) MapView.setMode('explore');
+  if (wide() || !id) pin(true); id ? go('map', id) : showList();
+}
+function showList() { pin(true); openId = null; MapView.setMode('explore'); history.replaceState(null, '', '#map'); panelFor = null; drawPanel(); }
+function followPick() { // show the page of what is picked up, without adding a step to the Back button
+  if (!pinned || view !== 'map' || !wide() || MapView.mode === 'explore') return;
+  const id = MapView.focus && get(MapView.focus) ? MapView.focus : null; if (id === openId) return;
+  openId = id; history.replaceState(null, '', '#map' + (id ? '/' + id : '')); panelFor = null; drawPanel();
+}
+// nothing picked up: everything that is on the map, and the grounds you registered
+function drawOverview(el) {
+  const top = panelFor === 'all' ? el.scrollTop : 0, n = countPics(), loose = live('photo').filter(o => isPlaced(o) && !get(o.parent)), row = (id, pic, name, small, d = 0) => `<button type="button" data-see="${id}" style="--d:${d}">${pic}<span>${esc(name)}</span><small>${small || ''}</small></button>`;
+  const places = placeTree();
+  el.innerHTML = `<div class="phead"><b class="ptitle">On the map</b><button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button></div>
+  <div class="pbody"><div class="sec"><h3>Places</h3>${places.length ? `<div class="side flat">${places.map(([p, d]) => row(p.id, swatch(p), nameOf(p), n.get(p.id), d)).join('')}</div>` : '<p class="hint">No places yet. Press “Draw a place” to make one.</p>'}</div>
+    ${loose.length ? `<div class="sec"><h3>Pictures not on a place</h3><div class="side flat">${loose.slice(0, 40).map(o => row(o.id, thumb(o), nameOf(o))).join('')}</div></div>` : ''}
+    <div class="sec"><h3>My grounds</h3>${grounds().length ? `<div class="side flat">${grounds().map(g => `<button type="button" data-ground-edit="${g.id}">${swatch(g)}<span>${esc(g.name)}</span><small>${users(g).length || ''}</small></button>`).join('')}</div>` : '<p class="hint">Open a place, choose its colour, and press Register to keep that ground for later.</p>'}</div>
+    <div class="acts"><button type="button" class="btn sm" data-do="paint">${ic('palette', 17)}Background colour</button></div></div>`;
+  el.hidden = false; hydrate(el); el.scrollTop = top; panelFor = 'all';
+}
+
+// ---- grounds you registered: a colour, its opacity and its border, under a name ----------
+const grounds = () => live('ground').sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+const lookOf = o => ({ color: colourOf(o), op: opacityOf(o), edge: !!hasEdge(o) });
+const sameLook = (a, b) => { const x = lookOf(a), y = lookOf(b); return x.color.toLowerCase() === y.color.toLowerCase() && Math.abs(x.op - y.op) < .005 && x.edge === y.edge; };
+const users = g => live('place').filter(p => p.gid === g.id && sameLook(p, g)); // places that wear this ground now
+async function registerGround(look, ids = []) {
+  const f = await ask('Register this ground', `<div class="gshow">${swatch(look)}</div><label class="f">Name<input type="text" name="name" required maxlength="40" placeholder="Fresh snow" autocomplete="off"></label><p class="hint">You can then put it on any place with one tap.</p>`, 'Register');
+  const name = f?.get('name').trim(); if (!name) return;
+  const old = grounds().find(g => fold(g.name) === fold(name)), g = { ...(old || { id: newId('G', S.objs), t: 'ground', added: Date.now() }), name, ...lookOf(look) };
+  if (old && !await ask(`Replace ${esc(old.name)}?`, `<p>You already have a ground with that name. Places that use it will change too.</p>`, 'Replace')) return;
+  const wear = new Set([...ids, ...(old ? users(old).map(p => p.id) : [])]);
+  await save([g, ...[...wear].map(get).filter(Boolean).map(p => ({ ...p, ...lookOf(g), gid: g.id }))]); toast(`${name} registered`, { undo: true });
+}
+const wearGround = (gid, ids) => { const g = get(gid); return g && save(ids.map(get).filter(Boolean).map(p => ({ ...p, ...lookOf(g), gid }))); };
+// changing a registered ground changes every place that wears it
+const changeGround = (g, look) => save([{ ...g, ...look }, ...users(g).map(p => ({ ...p, ...look }))]);
+async function editGround(id) {
+  const g = get(id), n = users(g).length;
+  const f = await ask('Change this ground', `<label class="f">Name<input type="text" name="name" required maxlength="40" value="${esc(g.name)}" autocomplete="off"></label><p class="hint">${n ? `On ${plural(n, 'place')} now. A new colour changes ${n === 1 ? 'it' : 'them'} too.` : 'No place uses it now.'}</p>
+    <div class="acts"><button class="btn sm" value="colour" formnovalidate>${ic('palette', 17)}Change its colour</button><button class="btn sm warn" value="del" formnovalidate>${ic('trash-2', 17)}Delete</button></div>`);
+  if (!f) return;
+  if (f.choice === 'del') { await removeObjects([id]); return toast(`${g.name} deleted. Places keep their colour`, { undo: true }); }
+  const name = f.get('name').trim(); if (name && name !== g.name) await patch(id, { name });
+  if (f.choice === 'colour') { if (!wide()) { pin(false); go('map'); } openPaint(id); drawDeck(); }
+}
+const groundButtons = now => grounds().map(g => `<button type="button" data-ground="${g.id}" aria-pressed="${!!now && sameLook(now, g) && (!now.gid || now.gid === g.id || !get(now.gid))}">${swatch(g)}<span>${esc(g.name)}</span></button>`).join('');
+
 const safeLink = v => /^https?:\/\//i.test(v || '') ? v : v && /^[\w-]+(\.[\w-]+)+/.test(v) ? 'https://' + v : null;
 
 function propRow(p, v) {
@@ -176,7 +230,8 @@ const fixed = (icon, name, html) => `<div class="pr"><div class="k">${ic(icon, 1
 
 function drawPanel() {
   const el = $('#panel'), o = openId && get(openId);
-  if (!o) { el.hidden = true; panelFor = null; return; }
+  $('#pin').setAttribute('aria-pressed', !!(o || pinned));
+  if (!o) { if (pinned && view === 'map') return drawOverview(el); el.hidden = true; panelFor = null; return; }
   // never redraw a field somebody is typing in
   if (panelFor === o.id && el.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea')) { panelStale = true; return; }
   panelStale = false;
@@ -188,6 +243,7 @@ function drawPanel() {
   el.innerHTML = `
   <div class="phead">
     <button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button>
+    ${view === 'map' ? `<button type="button" class="ib" data-do="overview" aria-label="Show the list" title="Show the list">${ic('list')}</button>` : ''}
     <button type="button" class="oid" data-copy="${o.id}" title="Copy this ID">${o.id} ${ic('copy', 15)}</button>
     ${isPlaced(o) ? `<button type="button" class="btn sm" data-do="locate">${ic('map-pin', 17)}Show on map</button>` : ''}
     <button type="button" class="ib" data-do="delete" aria-label="Delete">${ic('trash-2')}</button>
@@ -196,6 +252,7 @@ function drawPanel() {
     ${photo ? `<button type="button" class="big" data-do="light" aria-label="Full size"><img alt="" id="bigimg" ${S.have.has(o.id) ? '' : 'hidden'}>${S.have.has(o.id) ? '' : '<div class="wait">This picture is still on its way from your other device.</div>'}</button>`
       : `<button type="button" class="ground" data-do="colourit" style="--k:${colourOf(o)}" aria-label="Change the colour"><span>${ic('palette', 17)}Change the colour</span></button>`}
     <div><textarea class="title" data-f="name" rows="1" aria-label="Name">${esc(o.name)}</textarea><nav class="crumbs" aria-label="Where it is">${crumbs}</nav></div>
+    ${photo ? '' : `<div class="sec"><h3>My grounds</h3><div class="kinds">${groundButtons(o)}<button type="button" data-do="register">${ic('bookmark-plus', 22)}<span>Register this ground</span></button></div>${get(o.gid) && !sameLook(o, get(o.gid)) ? `<button type="button" class="btn sm" style="margin-top:8px" data-do="regupdate">${ic('refresh-cw', 17)}Save these changes to ${esc(get(o.gid).name)}</button>` : ''}</div>`}
     <div class="props">
       ${fixed('map-pin', photo ? 'Place' : 'Inside', `<select data-f="parent" aria-label="Place">${placeOptions(o.parent, skip, photo ? `<option value="" ${!o.parent ? 'selected' : ''}>${isPlaced(o) ? 'Not on a place' : 'Inbox'}</option>${isPlaced(o) ? '<option value="inbox">Inbox (take off the map)</option>' : ''}` : '<option value="">Nothing, it stands alone</option>')}</select>`)}
       ${photo ? fixed('tag', 'Tags', `<div class="chips">${(o.tags || []).map((t, i) => `<span class="chip">${esc(t)}<button type="button" data-untag="${i}" aria-label="Remove ${esc(t)}">${ic('x', 15)}</button></span>`).join('')}</div><input data-addtag list="tags" placeholder="Add a tag" aria-label="Add a tag" autocomplete="off">${tagList()}`) : ''}
@@ -457,7 +514,7 @@ $('#selbar').addEventListener('input', e => { if (e.target.id === 'reach') MapVi
 $('#selbar').addEventListener('change', e => { if (e.target.id === 'free') patch(MapView.shaping.id, { free: e.target.checked }); });
 function editShape(id) {
   const o = get(id); if (!o) return; if (o.lock) return toast('This place is locked. Unlock it first');
-  painting = false; go('map'); setTimeout(() => MapView.editShape(id), 60);
+  painting = false; go('map', wide() && openId ? id : null); setTimeout(() => MapView.editShape(id), 60);
 }
 
 // ---- colours, for the background and for places, with HSL or RGB sliders ------------------------------
@@ -465,19 +522,20 @@ function editShape(id) {
 let painting = false, opac = 1, scale = setting.get('scale', 'hsl'), hsl = [0, 0, 0], rgb = [0, 0, 0];
 const SCALES = { hsl: [['Hue', 360, '°'], ['Saturation', 100, '%'], ['Lightness', 100, '%']], rgb: [['Red', 255, ''], ['Green', 255, ''], ['Blue', 255, '']] };
 function readColour() {
-  const p = Array.isArray(painting) && get(painting[0]); rgb = hexToRgb(p ? colourOf(p) : MapView.ground()); opac = p ? opacityOf(p) : 1;
+  const p = painting !== 'ground' && get([].concat(painting)[0]); rgb = hexToRgb(p ? colourOf(p) : MapView.ground()); opac = p ? opacityOf(p) : 1;
   const h = rgbToHsl(rgb); hsl = h[1] ? h : [hsl[0], 0, h[2]];
 }
 function openPaint(what) {
-  painting = what; trayOpen = false; if (what === 'ground') { MapView.setMode('explore'); if (innerWidth <= 820 && openId) go('map'); }
+  painting = what; trayOpen = false; if (!Array.isArray(what)) { MapView.setMode('explore'); if (innerWidth <= 820 && openId) go('map'); }
   readColour(); buildPaint();
 }
 // the colours already on the map, so islands can match
 function usedColours() { const n = new Map(); for (const c of [...live('place').map(colourOf), MapView.ground()]) n.set(c.toLowerCase(), (n.get(c.toLowerCase()) || 0) + 1); return [...n].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([c]) => c); }
 function buildPaint() {
-  $('#paint').innerHTML = `<div class="r1"><b class="ttl">${painting === 'ground' ? 'Background' : painting.length === 1 ? esc(nameOf(get(painting[0]))) : painting.length + ' places'}</b><span class="gap"></span><div class="seg" role="group" aria-label="Colour system"><button type="button" data-scale="hsl" aria-pressed="${scale === 'hsl'}">HSL</button><button type="button" data-scale="rgb" aria-pressed="${scale === 'rgb'}">RGB</button></div><button type="button" class="ib" data-do="paintclose" aria-label="Close">${ic('x')}</button></div>
+  $('#paint').innerHTML = `<div class="r1"><b class="ttl">${painting === 'ground' ? 'Background' : !Array.isArray(painting) ? 'Ground: ' + esc(get(painting).name) : painting.length === 1 ? esc(nameOf(get(painting[0]))) : painting.length + ' places'}</b><span class="gap"></span><div class="seg" role="group" aria-label="Colour system"><button type="button" data-scale="hsl" aria-pressed="${scale === 'hsl'}">HSL</button><button type="button" data-scale="rgb" aria-pressed="${scale === 'rgb'}">RGB</button></div><button type="button" class="ib" data-do="paintclose" aria-label="Close">${ic('x')}</button></div>
     ${SCALES[scale].map(([n, max, u], i) => `<div class="chan"><label for="ch${i}">${n}</label><input type="range" id="ch${i}" data-ch="${i}" min="0" max="${max}" step="1"><input type="number" data-num="${i}" min="0" max="${max}" aria-label="${n}${u ? ' in ' + (u === '%' ? 'percent' : 'degrees') : ''}"></div>`).join('')}
     ${painting === 'ground' ? '' : `<div class="chan"><label for="op">Opacity</label><input type="range" id="op" data-op min="0" max="100" step="1"><input type="number" data-op min="0" max="100" aria-label="Opacity in percent"></div>`}
+    ${typeof painting === 'string' && painting !== 'ground' ? '' : `<div class="myg">${groundButtons(Array.isArray(painting) && get(painting[0]))}<button type="button" data-do="regpaint">${ic('bookmark-plus', 18)}<span>Register</span></button></div>`}
     <div class="used">${usedColours().map(c => `<button type="button" data-use="${c}" style="background:${c}" aria-label="Use ${c}"></button>`).join('')}</div>
     <div class="r1"><span class="patch"></span><input id="hex" aria-label="Colour code" maxlength="7" spellcheck="false" autocomplete="off"><span class="gap"></span>${painting === 'ground' ? '<button type="button" class="btn sm" data-do="paintreset">Default</button>' : '<button type="button" class="btn sm pri" data-do="paintclose">Done</button>'}</div>`;
   showPaint();
@@ -492,6 +550,7 @@ function showPaint(skip) {
   if ($('#hex') !== skip) $('#hex').value = hex; $('.patch').style.background = hex;
 }
 const paintBox = $('#paint');
+onChange(() => queueMicrotask(() => { if (painting && !paintBox.contains(document.activeElement?.closest?.('input'))) { if (typeof painting === 'string' && painting !== 'ground' && !get(painting)) { painting = false; return drawDeck(); } readColour(); buildPaint(); } }));
 paintBox.addEventListener('input', e => {
   const t = e.target, i = +(t.dataset.ch ?? t.dataset.num);
   if ('op' in t.dataset) { if (t.value === '') return; opac = clamp(+t.value, 0, 100) / 100; }
@@ -499,17 +558,19 @@ paintBox.addEventListener('input', e => {
   else { if (t.value === '') return; const v = clamp(+t.value, 0, SCALES[scale][i][1]); if (scale === 'hsl') { hsl[i] = v; rgb = hslToRgb(hsl).map(Math.round); } else { rgb[i] = v; const h = rgbToHsl(rgb); hsl = h[1] ? h : [hsl[0], 0, h[2]]; } }
   tryPaint(); showPaint(t);
 });
-const tryPaint = () => painting === 'ground' ? MapView.tryColour(rgbToHex(rgb)) : MapView.tryFill({ ids: new Set(painting), color: rgbToHex(rgb), op: opac });
+const tryPaint = () => painting === 'ground' ? MapView.tryColour(rgbToHex(rgb)) : MapView.tryFill({ ids: new Set(Array.isArray(painting) ? painting : users(get(painting)).map(p => p.id)), color: rgbToHex(rgb), op: opac });
 // letting go of a slider saves the colour, as one step you can undo
 function keepPaint() {
   const color = rgbToHex(rgb);
   if (painting === 'ground') { if (color !== get(BACKGROUND)?.color) save([{ id: BACKGROUND, t: 'set', name: 'Background', color }]); }
+  else if (typeof painting === 'string') { const g = get(painting); if (g && (g.color !== color || g.op !== opac)) changeGround(g, { color, op: opac, edge: !!g.edge }); }
   else if (painting) { const l = painting.map(get).filter(o => o && (colourOf(o) !== color || opacityOf(o) !== opac)); setting.set('fill', color); if (l.length) save(l.map(o => ({ ...o, color, op: opac, edge: hasEdge(o) }))); }
   MapView.tryColour(null); MapView.tryFill(null); showPaint();
 }
 paintBox.addEventListener('change', keepPaint);
 paintBox.addEventListener('click', e => {
-  const b = e.target.closest('[data-scale],[data-use]'); if (!b) return;
+  const b = e.target.closest('[data-scale],[data-use],[data-ground]'); if (!b) return;
+  if (b.dataset.ground) { if (Array.isArray(painting)) wearGround(b.dataset.ground, painting); else { rgb = hexToRgb(get(b.dataset.ground).color); return keepPaint(); } readColour(); return buildPaint(); }
   if (b.dataset.scale) { setting.set('scale', scale = b.dataset.scale); return buildPaint(); }
   rgb = hexToRgb(b.dataset.use); const h = rgbToHsl(rgb); hsl = h[1] ? h : [hsl[0], 0, h[2]]; keepPaint();
 });
@@ -550,7 +611,7 @@ async function placeHere(ids) {
 }
 Object.assign(MapView.on, {
   tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); if (o) openPage(o.id); else if (openId) go('map'); },
-  select: () => { shapesOpen = false; if (MapView.mode === 'arrange' && MapView.sels.length) setting.set('knowsHold', true); drawDeck(); },
+  select: () => { queueMicrotask(followPick); shapesOpen = false; if (MapView.mode === 'arrange' && MapView.sels.length) setting.set('knowsHold', true); drawDeck(); },
   live: () => { const v = MapView.measure(), a = $('#szv'), b = $('#angv'); if (v && a && b) { a.textContent = v.size + '%'; b.textContent = v.angle + '°'; } },
   toast: (m, undo = true) => toast(m, { undo }), deck: () => $('.deck').offsetHeight,
   ready: () => { if (!setting.get('view')) MapView.showAll(true); },
@@ -656,9 +717,11 @@ const DO = {
   add: () => { const f = $('#files'); f.value = ''; f.click(); },
   undo: async () => { MapView.flush(); $('#toast').hidden = true; if (await undoLast()) toast('Undone'); if (painting) { readColour(); showPaint(); } },
   reload: () => location.reload(), fit: () => MapView.showAll(), zin: () => MapView.zoom(1.7), zout: () => MapView.zoom(1 / 1.7),
-  close: () => go(view, null, folder), delete: deleteOpen, light: lightbox,
+  close: () => { pin(false); go(view, null, folder); }, panel: togglePanel, overview: showList,
+  register: () => { const o = get(openId); return registerGround(o, [o.id]); }, regupdate: () => { const o = get(openId); return changeGround(get(o.gid), lookOf(o)); },
+  regpaint: () => { const l = Array.isArray(painting) ? painting : [], p = get(l[0]); return registerGround({ color: rgbToHex(rgb), op: opac, edge: p ? hasEdge(p) : false }, l); }, delete: deleteOpen, light: lightbox,
   locate: () => { const o = get(openId), small = innerWidth <= 820; go('map', small ? null : o.id); requestAnimationFrame(() => requestAnimationFrame(() => locate(o))); },
-  arrangeit: () => { const o = get(openId); go('map'); setTimeout(() => { MapView.setMode('arrange'); MapView.select(o.id); drawDeck(); MapView.show([o], o.t === 'photo' ? .4 : .7); }, 60); },
+  arrangeit: () => { const o = get(openId); go('map', wide() ? o.id : null); setTimeout(() => { MapView.setMode('arrange'); MapView.select(o.id); drawDeck(); MapView.show([o], o.t === 'photo' ? .4 : .7); }, 60); },
   straight: () => { const o = get(openId), a = o.ar || 1, k = Math.sqrt(o.w * o.h / a); patch(o.id, { r: 0, w: k * a, h: k }); },
   newprop: () => newProp(get(openId).t),
   pick: () => { picking = !picking; picked.clear(); drawLibrary(); }, more: () => { limit += 300; drawLibrary(); },
@@ -667,7 +730,7 @@ const DO = {
   paint: () => { if (painting === 'ground') painting = false; else openPaint('ground'); drawDeck(); }, paintclose: () => { painting = false; drawDeck(); },
   paintreset: async () => { if (get(BACKGROUND)) await removeObjects([BACKGROUND]); MapView.tryColour(null); readColour(); showPaint(); },
   colour: () => { openPaint(MapView.sels); drawDeck(); MapView.reveal(); },
-  colourit: () => { const o = get(openId); go('map'); setTimeout(() => { MapView.hold(o.id); openPaint([o.id]); drawDeck(); MapView.show([o], .8); }, 60); },
+  colourit: () => { const o = get(openId); go('map', wide() ? o.id : null); setTimeout(() => { MapView.hold(o.id); openPaint([o.id]); drawDeck(); MapView.show([o], .8); }, 60); },
   nameit: () => MapView.holdName(MapView.sels[0]), namereset: () => { const p = get(MapView.sels[0].slice(2)); MapView.hold(p.id); return save([{ ...p, nx: null, ny: null, nk: 1, nr: 0 }]); },
   shapeit: () => editShape(openId), shapesel: () => editShape(MapView.sels[0]),
   done: () => { shapesOpen = false; MapView.setMode('explore'); },
@@ -694,6 +757,9 @@ document.addEventListener('click', e => {
   if (d.do) return DO[d.do]();
   if (d.mode) { trayOpen = false; shapesOpen = false; if (openId && innerWidth <= 820) go('map'); MapView.setMode(MapView.mode === d.mode && d.mode !== 'explore' ? 'explore' : d.mode); return drawDeck(); }
   if (d.tool) return MapView.setTool(d.tool);
+  if (d.see) { const o = get(d.see); pin(wide()); MapView.setMode('explore'); go('map', o.id); return void requestAnimationFrame(() => locate(o)); }
+  if (d.groundEdit) return editGround(d.groundEdit);
+  if (d.ground && b.closest('#panel')) return wearGround(d.ground, [openId]);
   if (d.find) { hits.hidden = true; q.value = ''; const o = get(d.find); if (isPlaced(o)) { if (innerWidth > 820) openPage(o.id); requestAnimationFrame(() => requestAnimationFrame(() => locate(o))); } else openPage(o.id); return; }
   if (d.go) { if (b.closest('#selbar')) MapView.setMode('explore'); return openPage(d.go); }
   if (d.folder) { limit = 180; return go('library', null, d.folder); }
@@ -719,6 +785,7 @@ addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); DO.undo(); }
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && MapView.sels.length) { e.preventDefault(); DO.dup(); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && MapView.sels.length) DO.delsel();
+  else if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey && view === 'map') togglePanel();
   else if (e.key === 'Escape') { if (MapView.mode !== 'explore') { MapView.setMode('explore'); drawDeck(); } else if (openId) DO.close(); }
 });
 

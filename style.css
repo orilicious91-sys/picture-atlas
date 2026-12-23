@@ -52,6 +52,19 @@ main{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;min
 .hit b{display:block;font-weight:600;line-height:1.2;overflow-wrap:anywhere}.hit small{color:var(--mut);font-size:13px}
 .th{width:44px;height:44px;border-radius:9px;object-fit:cover;background:var(--soft);flex:none;display:block}
 .sw{width:44px;height:44px;border-radius:9px;flex:none;border:3px solid var(--k2,#fff);background:var(--k,#46bfd8);box-shadow:0 0 0 1px var(--line)}
+.pinb{position:absolute;top:14px;right:14px;width:46px;height:46px;border:0;border-radius:12px;background:var(--bg);display:grid;place-items:center;box-shadow:var(--shadow)}
+.pinb[aria-pressed=true]{background:var(--sea);color:#fff}
+.find{max-width:calc(100% - 84px)}
+.ptitle{font-size:20px;font-weight:800;padding:9px 10px;margin-right:auto}
+.kinds{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:6px}
+.kinds button{display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:6px 8px;min-height:48px;font-size:14px;font-weight:600;text-align:start;line-height:1.15;overflow-wrap:anywhere}
+.kinds .sw{width:28px;height:28px;border-radius:7px;border-width:2px}
+.kinds button[aria-pressed=true]{box-shadow:0 0 0 2.5px var(--coral);border-color:transparent}
+.myg{display:flex;gap:6px;overflow-x:auto;padding:3px}
+.myg button{flex:none;display:flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--bg);border-radius:999px;min-height:38px;padding:0 13px 0 6px;font-weight:600;font-size:14px}
+.myg button[data-do]{padding-left:11px}.myg .sw{width:26px;height:26px;border-radius:50%;border-width:1px}
+.myg button[aria-pressed=true]{box-shadow:0 0 0 2.5px var(--coral);border-color:transparent}
+.gshow .sw{width:100%;height:64px;border-radius:14px}
 .zoom{position:absolute;right:14px;bottom:16px;display:grid;gap:6px}
 .zoom button{width:46px;height:46px;border-radius:12px;border:0;background:var(--bg);display:grid;place-items:center;box-shadow:var(--shadow)}
 .zoom button:disabled{opacity:.45;cursor:default}
@@ -136,6 +149,7 @@ main{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;min
 
 /* library */
 #v-library{display:grid;grid-template-columns:250px minmax(0,1fr)}
+.side.flat{border:0;padding:0;overflow:visible;display:block}.side.flat .th{width:34px;height:34px;border-radius:8px}
 .side{border-right:1px solid var(--line);overflow:auto;padding:14px 10px 30px}
 .side button{display:flex;align-items:center;gap:10px;width:100%;min-height:42px;border:0;background:none;border-radius:10px;text-align:start;font-weight:600;padding:4px 10px 4px calc(10px + var(--d,0)*18px)}
 .side button:hover{background:var(--soft)}
@@ -215,7 +229,7 @@ dialog label.f{display:grid;gap:5px;font-weight:600;font-size:15px}dialog label.
 body[data-view=map] .toast{bottom:calc(var(--deck,52px) + 30px)}
 .drop{outline:4px dashed var(--coral);outline-offset:-10px}
 
-@media(max-width:1100px){#v-library{grid-template-columns:minmax(0,1fr)}.side{display:none}.top .sync{display:none}.top .addtop{margin-left:auto}}
+@media(max-width:1100px){#v-library{grid-template-columns:minmax(0,1fr)}.side:not(.flat){display:none}.top .sync{display:none}.top .addtop{margin-left:auto}}
 @media(max-width:820px){
   body{grid-template-rows:minmax(0,1fr) auto}
   .top{order:2;padding:0 4px var(--safe)}
@@ -227,7 +241,7 @@ body[data-view=map] .toast{bottom:calc(var(--deck,52px) + 30px)}
   .top .addnav .ic{background:var(--coral);color:#1b0a05;border-radius:8px;padding:2px;width:26px;height:22px}
   .dot{position:absolute;top:8px;left:calc(50% + 10px)}
   .panel{position:absolute;inset:0;width:auto;border:0;grid-area:1/1/-1/-1}
-  .find{top:calc(10px + env(safe-area-inset-top,0px));left:10px;width:calc(100% - 20px)}
+  .find{top:calc(10px + env(safe-area-inset-top,0px));left:10px;width:calc(100% - 76px)}.pinb{top:calc(10px + env(safe-area-inset-top,0px));right:10px}
   .deck{bottom:10px;max-width:calc(100% - 20px);width:max-content}
   .zoom{right:10px;bottom:calc(var(--deck,52px) + 22px)}
   .modes button{padding:0 11px;font-size:15px;gap:6px}
