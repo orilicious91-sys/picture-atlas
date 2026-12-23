@@ -2,12 +2,12 @@
 // sw.js : the "service worker". It keeps a copy of the app on the
 // device so it opens without internet, and it receives pictures
 // sent from Android's Share menu.
-// After changing any file of the app, raise VERSION by one so
-// your devices fetch the new files.
+// After changing any file of the app, raise the number in
+// version.js by one so your devices fetch the new files.
 // ---------------------------------------------------------------
-const VERSION = 1;
-const CACHE = 'picture-atlas-app-' + VERSION;
-const FILES = ['./', 'index.html', 'style.css', 'icons.js', 'logic.js', 'store.js', 'starter.js', 'map.js', 'sync.js', 'app.js', 'guide.html', 'manifest.webmanifest',
+importScripts('version.js');
+const CACHE = 'picture-atlas-app-' + APP_VERSION;
+const FILES = ['./', 'index.html', 'style.css', 'version.js', 'icons.js', 'logic.js', 'store.js', 'starter.js', 'map.js', 'sync.js', 'app.js', 'guide.html', 'manifest.webmanifest',
   'vendor/fflate.js', 'vendor/figtree-latin-wght-normal.woff2', 'vendor/figtree-latin-ext-wght-normal.woff2', 'vendor/fraunces-latin-600-italic.woff2', 'vendor/fraunces-latin-ext-600-italic.woff2',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png'];
 

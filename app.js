@@ -13,9 +13,9 @@ $$('[data-ic]').forEach(e => { e.innerHTML = ic(e.dataset.ic); });
 
 // ---- small helpers for the screen ------------------------------------
 let toastT;
-function toast(msg, { undo } = {}) {
-  const t = $('#toast'); t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button" data-do="undo">Undo</button>' : ''}`;
-  t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, undo ? 6500 : 3200);
+function toast(msg, { undo, reload } = {}) {
+  const t = $('#toast'); t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button" data-do="undo">Undo</button>' : reload ? '<button type="button" data-do="reload">Update</button>' : ''}`;
+  t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, reload ? 30000 : undo ? 6500 : 3200);
 }
 
 // Opens a window with a question. Gives back the filled form, or null if closed.
@@ -113,7 +113,7 @@ async function addFiles(files, dest) {
       const { full: big, thumb: th, bytes, ...info } = await readPicture(file), id = newId('P', S.objs);
       await putImage(id, big, th);
       if (hash) known.add(hash);
-      made.push({ id, t: 'photo', name: (file.name || 'Picture').replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim() || 'Picture', parent: null, x: null, y: null, w: 0, h: 0, r: 0, z: 0, shape: 'round', border: true, fit: 'stretch', tags, props: {}, note: '', added: Date.now() + i, hash, bytes, ...info });
+      made.push({ id, t: 'photo', name: (file.name || 'Picture').replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim() || 'Picture', parent: null, x: null, y: null, w: 0, h: 0, r: 0, z: 0, shape: 'round', fit: 'stretch', tags, props: {}, note: '', added: Date.now() + i, hash, bytes, ...info });
     } catch (e) { if (e?.name === 'QuotaExceededError') { full = true; break; } console.warn(file.name, e); bad++; }
   }
   if (made.length) {
@@ -124,6 +124,7 @@ async function addFiles(files, dest) {
     await save(made);
     navigator.storage?.persist?.(); // ask the browser never to clear this to save space
     if (view === 'map' && place) MapView.show([get(place)], .8);
+    if (!setting.get('knowsHold')) setTimeout(() => toast('Hold a picture to pick it up'), 3400);
   }
   toast([full ? 'This device is out of space' : '', made.length ? `${plural(made.length, 'picture')} added` : '', twice ? `${twice} already here, skipped` : '', bad ? `${bad} could not be opened` : ''].filter(Boolean).join('. ') || 'Nothing added');
 }
@@ -207,7 +208,8 @@ function drawPanel() {
     ${photo ? `<div class="sec"><h3>Look on the map</h3>
       <div class="shapes">${shapeButtons(o.shape || 'round')}</div>
       <div class="checks">
-        <label><input type="checkbox" data-c="border" ${o.border !== false ? 'checked' : ''}>White edge</label>
+        <label><input type="checkbox" data-c="edge" ${o.edge ? 'checked' : ''}>White edge around the picture</label>
+        <label><input type="checkbox" data-c="lock" ${o.lock ? 'checked' : ''}>Lock it, so it cannot be moved by accident</label>
         <label><input type="checkbox" data-c="crop" ${o.fit === 'crop' ? 'checked' : ''}>When stretched, crop instead of distorting</label>
         <label><input type="checkbox" data-c="back" ${o.back ? 'checked' : ''}>Use as background, under the places</label>
       </div>
@@ -392,21 +394,47 @@ lib.addEventListener('click', async e => {
 // ---- around the map: tray, selection bar, search --------------------------------
 let trayOpen = false, shapesOpen = false;
 function drawDeck() {
-  const m = MapView.mode, o = MapView.sel && get(MapView.sel), box = live('photo').filter(q => !isPlaced(q)), bar = $('#selbar'), tray = $('#tray');
-  $$('.modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m));
-  bar.hidden = m === 'explore';
+  const m = MapView.mode, ids = MapView.sels, o = ids.length === 1 && get(ids[0]), n = ids.length, box = live('photo').filter(q => !isPlaced(q)), bar = $('#selbar'), tray = $('#tray'), modes = $('.modes');
+  $$('button', modes).forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m));
+  bar.hidden = m === 'explore'; modes.hidden = m === 'arrange' && (n > 0 || MapView.several);
+  bar.classList.toggle('big2', modes.hidden);
+  const b = (act, icon, name, on) => `<button type="button" class="ib" data-do="${act}" aria-label="${name}" title="${name}" ${on == null ? '' : `aria-pressed="${on}"`}>${ic(icon)}</button>`;
   if (m === 'draw') bar.innerHTML = '<p>Draw the outline of a place with one finger. Two fingers zoom.</p>';
-  else if (m === 'arrange' && !o) bar.innerHTML = '<p>Tap a picture or a place to move, turn or stretch it.</p>';
-  else if (o) bar.innerHTML = shapesOpen && o.t === 'photo' ? `<div class="shapes" style="padding:4px">${shapeButtons(o.shape || 'round')}</div><button type="button" class="ib" data-do="shapes" aria-label="Close shapes">${ic('x')}</button>`
-    : `<span class="ttl">${esc(nameOf(o))}</span><button type="button" class="btn sm pri" data-go="${o.id}">Open</button>${o.t === 'photo' ? `<button type="button" class="ib" data-do="shapes" aria-label="Change shape" title="Change shape">${ic('shapes')}</button>` : ''}<button type="button" class="ib" data-do="front" aria-label="Bring to front" title="Bring to front">${ic('bring-to-front')}</button><button type="button" class="ib" data-do="behind" aria-label="Send to back" title="Send to back">${ic('send-to-back')}</button><button type="button" class="ib" data-do="delsel" aria-label="Delete" title="Delete">${ic('trash-2')}</button>`;
+  else if (!modes.hidden) bar.innerHTML = '<p>Tap a picture or a place to pick it up.</p>';
+  else {
+    const pics = n > 0 && ids.every(id => get(id).t === 'photo'), lock = MapView.locked, v = MapView.measure() || { size: 100, angle: 0 };
+    const first = lock ? `<span class="ttl">Locked</span>` : n ? `<button type="button" class="ib" data-step="-1" aria-label="Smaller" title="Smaller">${ic('minus')}</button><button type="button" class="val" data-do="typesize" id="szv" aria-label="Type a size">${v.size}%</button><button type="button" class="ib" data-step="1" aria-label="Bigger" title="Bigger">${ic('plus')}</button><button type="button" class="val" data-do="typeangle" id="angv" aria-label="Type an angle">${v.angle}°</button>` : '<p>Tap the pictures you want.</p>';
+    const tools = shapesOpen && pics ? `<div class="shapes">${shapeButtons(o ? o.shape || 'round' : '')}</div>` : `<div class="toolrow">${(pics || !n) ? b('several', 'list-checks', 'Pick several pictures', MapView.several) : ''}${pics && !lock ? b('shapes', 'shapes', 'Change shape') + b('fliph', 'flip-vertical-2', 'Flip left to right') + b('flipv', 'flip-horizontal-2', 'Flip upside down') + b('dup', 'copy-plus', 'Duplicate') : ''}${n && !lock ? b('front', 'bring-to-front', 'Bring to front') + b('behind', 'send-to-back', 'Send to back') + b('turnlock', 'rotate-cw', MapView.turnLock ? 'Turning is off' : 'Turning is on', !MapView.turnLock) : ''}${n ? b('lock', lock ? 'lock' : 'lock-open', lock ? 'Unlock' : 'Lock in place', lock) + (lock ? '' : b('delsel', 'trash-2', 'Delete')) : ''}</div>`;
+    bar.innerHTML = `<div class="r1">${first}<span class="gap"></span>${o ? `<button type="button" class="btn sm" data-go="${o.id}">Open</button>` : n ? `<span class="ttl">${n} picked</span>` : ''}<button type="button" class="btn sm pri" data-do="${shapesOpen ? 'shapes' : 'done'}">${shapesOpen ? 'Back' : 'Done'}</button></div>${tools}`;
+  }
   drawShapeIcons(bar);
-  tray.hidden = !box.length || m === 'draw' || (m === 'arrange' && !!o);
+  tray.hidden = !box.length || m === 'draw' || modes.hidden;
   if (!tray.hidden) {
     tray.innerHTML = `<div class="hd">${ic('inbox')}<span>${plural(box.length, 'picture')} to place</span>${trayOpen ? `<button type="button" class="btn sm" data-do="placeall">Place all here</button>` : ''}<button type="button" class="btn sm" data-do="tray">${trayOpen ? 'Hide' : 'Show'}</button></div>${trayOpen ? `<div class="row">${box.slice(0, 60).map(q => `<button type="button" data-drop="${q.id}" aria-label="Place ${esc(nameOf(q))}">${thumb(q)}</button>`).join('')}</div>` : ''}`;
     hydrate(tray);
   }
   document.body.classList.toggle('has-sel', !bar.hidden || (!tray.hidden && !trayOpen)); document.body.classList.toggle('has-tray', !tray.hidden && trayOpen);
 }
+// the − and + buttons: a tap is one small step, holding keeps going
+let stepT;
+$('#selbar').addEventListener('pointerdown', e => {
+  const b = e.target.closest('[data-step]'); if (!b) return;
+  const k = b.dataset.step === '1' ? 1.05 : 1 / 1.05, go1 = () => MapView.nudge({ k }); go1();
+  clearTimeout(stepT); stepT = setTimeout(function again() { MapView.nudge({ k: Math.pow(k, .5) }); stepT = setTimeout(again, 40); }, 380);
+});
+$('#selbar').addEventListener('click', e => { const b = e.target.closest('[data-step]'); if (b && e.detail === 0) MapView.nudge({ k: b.dataset.step === '1' ? 1.05 : 1 / 1.05 }); }); // keyboard
+for (const ev of ['pointerup', 'pointercancel', 'blur']) addEventListener(ev, () => clearTimeout(stepT), true);
+
+async function duplicate() {
+  const made = [];
+  for (const o of MapView.sels.map(get).filter(o => o.t === 'photo')) {
+    const id = newId('P', S.objs), row = await dbGet('img', o.id); if (!row) continue;
+    await putImage(id, row.full, row.thumb); const d = Math.min(o.w, o.h) * .15;
+    made.push({ ...o, id, x: o.x + d, y: o.y + d, z: topZ(), added: Date.now(), lock: false });
+  }
+  if (!made.length) return; await save(made); MapView.select(made.map(o => o.id)); toast(`${plural(made.length, 'copy').replace('copys', 'copies')} made, with ${made.length === 1 ? 'its own ID' : 'their own IDs'}`, { undo: true });
+}
+const patchSel = fn => { MapView.flush(); return save(MapView.sels.map(get).map(o => ({ ...o, ...fn(o) }))); };
 // place from the tray: onto whatever is in the middle of the screen
 async function placeHere(ids) {
   const [x, y] = MapView.center(), p = placeAt(S.objs, x, y);
@@ -416,7 +444,8 @@ async function placeHere(ids) {
 }
 Object.assign(MapView.on, {
   tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); if (o) openPage(o.id); else if (openId) go('map'); },
-  select: () => { shapesOpen = false; drawDeck(); },
+  select: () => { shapesOpen = false; if (MapView.mode === 'arrange' && MapView.sels.length) setting.set('knowsHold', true); drawDeck(); },
+  live: () => { const v = MapView.measure(), a = $('#szv'), b = $('#angv'); if (v && a && b) { a.textContent = v.size + '%'; b.textContent = v.angle + '°'; } },
   toast: m => toast(m, { undo: true }),
   ready: () => { if (!setting.get('view')) MapView.showAll(true); },
   async drawn(s) {
@@ -469,7 +498,7 @@ async function drawData() {
     <div class="acts"><button type="button" class="btn pri" data-do="backup">${ic('download')}Save a backup</button><button type="button" class="btn" data-do="restore">${ic('upload')}Restore a backup</button></div>
     <p>Restoring adds what is missing and keeps the newest version of everything.</p></div>
   <div class="box"><h2>Install as an app</h2>${app ? '<p>You are using the installed app.</p>' : file ? '<p>You opened the file directly, which is fine for trying it. To install it and to sync, put it online first.</p>' : installer ? `<p>It gets its own icon and window, and works without internet.</p><div class="acts"><button type="button" class="btn pri" data-do="install">${ic('smartphone')}Install</button></div>` : '<p>In Chrome or Edge, open the browser menu and choose “Install app” or “Add to home screen”. It then has its own icon and works without internet.</p>'}
-    <p>Once installed on Android, this app appears in the Share menu, so you can send pictures here from your gallery.</p><p><a href="guide.html">Read the guide</a></p></div>
+    <p>Once installed on Android, this app appears in the Share menu, so you can send pictures here from your gallery.</p><p><a href="guide.html">Read the guide</a>. Version ${APP_VERSION}.</p></div>
   <div class="box"><h2>Pictures</h2><div class="state">${plural(pics.length, 'picture')}, ${size(bytes)}. ${plural(live('place').length, 'place')}.</div>
     <label class="f">Size kept for new pictures<select id="max">${[[1400, 'Small, 1400 px'], [2048, 'Good, 2048 px'], [3000, 'Large, 3000 px'], [0, 'Original file']].map(([v, n]) => `<option value="${v}" ${v === max ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <p>GitHub recommends keeping a repository under 1 GB. At “Good”, that is very roughly 2,000 to 3,000 pictures.</p></div>
@@ -520,8 +549,8 @@ async function restore(file) {
 // ---- one place for all the buttons -------------------------------------------------
 const DO = {
   add: () => { const f = $('#files'); f.value = ''; f.click(); },
-  undo: async () => { $('#toast').hidden = true; if (await undoLast()) toast('Undone'); },
-  fit: () => MapView.showAll(), zin: () => MapView.zoom(1.7), zout: () => MapView.zoom(1 / 1.7),
+  undo: async () => { MapView.flush(); $('#toast').hidden = true; if (await undoLast()) toast('Undone'); },
+  reload: () => location.reload(), fit: () => MapView.showAll(), zin: () => MapView.zoom(1.7), zout: () => MapView.zoom(1 / 1.7),
   close: () => go(view, null, folder), delete: deleteOpen, light: lightbox,
   locate: () => { const o = get(openId), small = innerWidth <= 820; go('map', small ? null : o.id); requestAnimationFrame(() => requestAnimationFrame(() => locate(o))); },
   arrangeit: () => { const o = get(openId); go('map'); setTimeout(() => { MapView.setMode('arrange'); MapView.select(o.id); drawDeck(); MapView.show([o], o.t === 'photo' ? .4 : .7); }, 60); },
@@ -530,9 +559,15 @@ const DO = {
   pick: () => { picking = !picking; picked.clear(); drawLibrary(); }, more: () => { limit += 300; drawLibrary(); },
   tray: () => { trayOpen = !trayOpen; drawDeck(); }, placeall: () => placeHere(live('photo').filter(o => !isPlaced(o)).map(o => o.id)),
   shapes: () => { shapesOpen = !shapesOpen; drawDeck(); },
-  front: () => { const o = get(MapView.sel), z = live(o.t).map(q => q.z || 0); patch(o.id, { z: Math.max(...z) + 1 }); },
-  behind: () => { const o = get(MapView.sel), z = live(o.t).map(q => q.z || 0); patch(o.id, { z: Math.min(...z) - 1 }); },
-  delsel: async () => { const o = get(MapView.sel); if (!o) return; MapView.select(null); await removeObjects([o.id]); toast(`${nameOf(o)} deleted${o.t === 'place' ? '. Its pictures stay' : ''}`, { undo: true }); },
+  done: () => { shapesOpen = false; MapView.setMode('explore'); },
+  several: () => MapView.setSeveral(!MapView.several), turnlock: () => MapView.setTurnLock(!MapView.turnLock),
+  typesize: async () => { const v = MapView.measure(), f = await ask('Size', `<label class="f">In percent of the size it had when you picked it up<input type="number" name="v" min="1" max="10000" step="any" required value="${v.size}"></label>`, 'Resize'), n = +f?.get('v'); if (n > 0) MapView.setSize(n); },
+  typeangle: async () => { const v = MapView.measure(), f = await ask('Angle', `<label class="f">In degrees, clockwise<input type="number" name="v" step="any" required value="${v.angle}"></label>`, 'Turn'); if (f && f.get('v') !== '') MapView.setAngle(+f.get('v')); },
+  fliph: () => patchSel(o => ({ fx: !o.fx })), flipv: () => patchSel(o => ({ fy: !o.fy })), dup: () => { MapView.flush(); duplicate(); },
+  lock: () => { const on = !MapView.locked; return patchSel(() => ({ lock: on })); },
+  front: () => { let z = Math.max(...live(get(MapView.sels[0]).t).map(q => q.z || 0)); return patchSel(() => ({ z: ++z })); },
+  behind: () => { let z = Math.min(...live(get(MapView.sels[0]).t).map(q => q.z || 0)); return patchSel(() => ({ z: --z })); },
+  delsel: async () => { const ids = MapView.sels; if (!ids.length) return; const o = get(ids[0]), t = ids.length > 1 ? plural(ids.length, 'picture') : nameOf(o); MapView.setMode('explore'); await removeObjects(ids); toast(`${t} deleted${o.t === 'place' ? '. Its pictures stay' : ''}`, { undo: true }); },
   syncnow: () => Sync.run(), disconnect: async () => { if (await ask('Disconnect this device?', '<p>Everything stays here and on GitHub. This device just stops following the other one.</p>', 'Disconnect', { danger: true })) { await Sync.disconnect(); drawData(); } },
   reconnect: () => { const b = $('#v-data .box'); b.innerHTML = '<h2>Change the key</h2>' + connectForm(); },
   backup: () => backup().catch(e => { console.error(e); toast('The backup could not be made'); }), restore: () => { const f = $('#zipfile'); f.value = ''; f.click(); },
@@ -544,18 +579,20 @@ document.addEventListener('click', e => {
   if (d.do) return DO[d.do]();
   if (d.mode) { trayOpen = false; shapesOpen = false; if (openId && innerWidth <= 820) go('map'); MapView.setMode(MapView.mode === d.mode && d.mode !== 'explore' ? 'explore' : d.mode); return drawDeck(); }
   if (d.find) { hits.hidden = true; q.value = ''; const o = get(d.find); if (isPlaced(o)) { if (innerWidth > 820) openPage(o.id); requestAnimationFrame(() => requestAnimationFrame(() => locate(o))); } else openPage(o.id); return; }
-  if (d.go) return openPage(d.go);
+  if (d.go) { if (b.closest('#selbar')) MapView.setMode('explore'); return openPage(d.go); }
   if (d.folder) { limit = 180; return go('library', null, d.folder); }
   if (d.drop) return placeHere([d.drop]);
   if (d.copy) { navigator.clipboard?.writeText(d.copy).then(() => toast(`${d.copy} copied`), () => { }); return; }
   const o = openId && get(openId);
-  if (d.shape) return patch(b.closest('#selbar') ? MapView.sel : openId, { shape: d.shape });
+  if (d.shape) return b.closest('#selbar') ? patchSel(() => ({ shape: d.shape })) : patch(openId, { shape: d.shape });
   if (!o) return;
   if (d.untag) return patch(o.id, { tags: o.tags.filter((_, i) => i !== +d.untag) });
   if (d.kind) return patch(o.id, { kind: d.kind });
   if (d.star) return setProp([o.id], d.star, (o.props || {})[d.star] === +d.n ? '' : +d.n);
   if (d.editprop) return editProp(d.editprop);
 });
+addEventListener('keydown', e => { if (e.key === 'Tab') document.body.classList.add('keys'); }, true); // show where the keyboard is only to those who use it
+addEventListener('pointerdown', () => document.body.classList.remove('keys'), true);
 $('#files').onchange = e => addFiles(e.target.files);
 $('#zipfile').onchange = e => e.target.files[0] && restore(e.target.files[0]);
 addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])]; if (f.length && !e.target.closest?.('dialog')) { e.preventDefault(); addFiles(f.map((x, i) => x.name === 'image.png' ? new File([x], 'Pasted picture.png', { type: x.type }) : x)); } });
@@ -565,7 +602,8 @@ addEventListener('drop', e => { e.preventDefault(); $('main').classList.remove('
 addEventListener('keydown', e => {
   if (e.target.matches?.('input,textarea,select') || $('dialog[open]')) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); DO.undo(); }
-  else if ((e.key === 'Delete' || e.key === 'Backspace') && MapView.sel) DO.delsel();
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && MapView.sels.length) { e.preventDefault(); DO.dup(); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && MapView.sels.length) DO.delsel();
   else if (e.key === 'Escape') { if (MapView.mode !== 'explore') { MapView.setMode('explore'); drawDeck(); } else if (openId) DO.close(); }
 });
 
@@ -590,7 +628,11 @@ async function fromShare() { // pictures that arrived through Android's Share me
   const dark = matchMedia('(prefers-color-scheme: dark)'), shade = () => { document.documentElement.dataset.dark = dark.matches ? '1' : '0'; MapView.redraw(); }; shade(); dark.onchange = shade;
   try { await loadAll(); } catch (e) { console.error(e); toast('This browser window does not allow storage. Private windows often block it.'); }
   let q2 = false; onChange(() => { if (q2) return; q2 = true; queueMicrotask(() => { q2 = false; if (openId && !get(openId)) { go(view, null, folder); return; } draw(); }); });
-  if (location.protocol.startsWith('http') && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));
+  if (location.protocol.startsWith('http') && 'serviceWorker' in navigator) {
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) toast('A new version is ready', { reload: true }); });
+    navigator.serviceWorker.register('sw.js').then(r => addEventListener('visibilitychange', () => { if (!document.hidden) r.update().catch(() => { }); })).catch(e => console.warn(e));
+  }
   announce({ remote: true, ids: [] }); route(); Sync.start(); document.fonts?.load('italic 600 20px Fraunces').then(() => MapView.redraw());
   if (location.search.includes('shared=')) { if (!live('place').length && !setting.get('started')) { setting.set('started', true); await save(STARTER, { remote: true }); } await fromShare(); }
   else if (!setting.get('started') && !S.objs.size) await welcome();

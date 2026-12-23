@@ -41,8 +41,8 @@ main{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;min
 .view{min-height:0;position:relative;grid-column:1;grid-row:1}
 
 /* map */
-#map{display:block;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;position:absolute;inset:0}
-#map:focus-visible{outline-offset:-3px}
+#map{-webkit-touch-callout:none;display:block;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;position:absolute;inset:0}
+#map{outline:none}.keys #map:focus-visible{outline:3px solid var(--focus);outline-offset:-3px}
 .find{position:absolute;top:14px;left:14px;width:min(360px,calc(100% - 28px))}
 .find>span .ic{position:absolute;left:13px;top:13px;color:var(--mut);pointer-events:none}
 .find input#q{border:0;padding-left:42px;height:46px;box-shadow:var(--shadow)}
@@ -63,6 +63,14 @@ main{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;min
 .selbar{display:flex;align-items:center;gap:2px;background:var(--bg);border-radius:16px;box-shadow:var(--shadow);padding:4px;max-width:100%}
 .selbar .ttl{font-weight:600;padding:0 10px;max-width:170px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .selbar p{padding:8px 14px;font-size:15px}
+.selbar.big2{display:grid;gap:2px;grid-template-columns:minmax(0,1fr);width:max-content}
+.r1{display:flex;align-items:center;gap:2px}.r1 .ttl{padding:0 4px;overflow:visible;max-width:none}.r1 .gap{flex:1;min-width:8px}.r1 .btn{margin-left:4px}.r1 p{padding:8px 10px}
+.val{border:0;background:var(--soft);border-radius:10px;min-height:40px;min-width:62px;font-weight:700;font-variant-numeric:tabular-nums;padding:0 6px}
+#angv{min-width:52px;margin-left:6px}
+.toolrow{display:flex;justify-content:space-between}
+.toolrow .ib[aria-pressed=true]{background:var(--sea);color:#fff}
+.selbar .shapes{padding:4px;width:min(420px,100%)}.selbar .shapes button{min-height:44px;aspect-ratio:auto}
+.selbar button{touch-action:manipulation;user-select:none;-webkit-user-select:none}
 .tray{background:var(--bg);border-radius:16px;box-shadow:var(--shadow);padding:8px 10px;width:min(560px,100%);max-width:100%}
 .tray .hd{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px}
 .tray .hd span{flex:1}
@@ -211,6 +219,7 @@ dialog label.f{display:grid;gap:5px;font-weight:600;font-size:15px}dialog label.
   .deck{bottom:10px;max-width:calc(100% - 20px);width:max-content}
   .zoom{right:10px;bottom:74px}
   .modes button{padding:0 11px;font-size:15px;gap:6px}
+  .selbar.big2{width:calc(100vw - 20px)}.toolrow .ib{flex:1;width:auto}
   .zoom [data-do=zin],.zoom [data-do=zout]{display:none}
   .has-sel .zoom{bottom:132px}.has-tray .zoom{bottom:206px}
   .lib{padding:14px 14px 90px}.lib h2{font-size:24px}

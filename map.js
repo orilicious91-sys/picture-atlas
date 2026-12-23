@@ -116,7 +116,11 @@ function spotsFor(p) { // the same scatter every time for the same outline
 const MapView = (() => {
   const canvas = document.getElementById('map'), c = canvas.getContext('2d');
   const View = Object.assign({ x: 455, y: 360, s: 1 }, setting.get('view', {}));
-  let W = 0, H = 0, dpr = 1, queued = false, mode = 'explore', sel = null, open = null, drawing = null, tween = 0;
+  let W = 0, H = 0, dpr = 1, queued = false, mode = 'explore', drawing = null, tween = 0;
+  let sels = [];          // the IDs picked up right now, usually one
+  let several = false;    // tapping adds and removes pictures
+  let byHold = false;     // picked up by holding, so a tap elsewhere puts everything back to Explore
+  let turnLock = setting.get('turnLock', false), refW = 1;
   const temp = new Map(); // positions while something is being dragged, before they are saved
   const cb = {};          // what the rest of the app wants to hear about
   const at = id => temp.get(id) || get(id);
@@ -150,7 +154,7 @@ const MapView = (() => {
   }
 
   function drawPlace(p, objs) {
-    const k = KINDS[p.kind] || KINDS.meadow, ups = chain(objs, p).map(a => at(a.id)).filter(isPlaced), picked = p.id === open || p.id === sel;
+    const k = KINDS[p.kind] || KINDS.meadow, ups = chain(objs, p).map(a => at(a.id)).filter(isPlaced);
     c.save();
     for (const a of ups) if (!KINDS[a.kind]?.sea) { pen(a); coast(a); c.clip(); }
     pen(p);
@@ -175,28 +179,28 @@ const MapView = (() => {
       c.restore();
     }
     if (k.sea || k.bare) { coast(p); c.setLineDash([7 / View.s, 6 / View.s]); c.lineWidth = 1.6 / View.s; c.strokeStyle = 'rgba(255,255,255,.85)'; c.stroke(); c.setLineDash([]); }
-    if (picked) { coast(p); c.lineWidth = 3 / View.s; c.strokeStyle = '#ff6a4d'; c.stroke(); }
     c.restore();
   }
 
   function drawPhoto(o) {
     const px = Math.max(o.w, o.h) * View.s;
-    if (px < 7) { // far away: just a dot, like a pin seen from space
+    if (px < 3) { // far away: just a speck
       const [x, y] = toScreen(o.x, o.y); c.setTransform(dpr, 0, 0, dpr, 0, 0);
-      c.beginPath(); c.arc(x, y, clamp(px / 2, 1.4, 3.2), 0, TAU); c.fillStyle = o.col || '#fff'; c.fill(); c.lineWidth = 1; c.strokeStyle = 'rgba(255,255,255,.9)'; c.stroke(); return;
+      c.beginPath(); c.arc(x, y, clamp(px / 2, 1.4, 3.2), 0, TAU); c.fillStyle = o.col || '#fff'; c.fill(); return;
     }
     pen(o); c.lineJoin = 'round';
-    const m = Math.min(o.w, o.h), b = o.back || o.border === false ? 0 : m * .045, shape = o.shape || 'round', picked = o.id === open || o.id === sel;
+    // A picture is shown exactly as it is. Only "White edge" (o.edge) or the Polaroid shape adds anything around it.
+    const m = Math.min(o.w, o.h), shape = o.shape || 'round', b = o.edge && !o.back && shape !== 'polaroid' ? m * .045 : 0;
     const frame = grow => {
       if (shape === 'polaroid') { const e = m * .06 + grow; c.beginPath(); c.rect(-o.w / 2 - e, -o.h / 2 - e, o.w + 2 * e, o.h + 2 * e + m * .16); }
       else shapePath(c, shape, o.w, o.h);
     };
-    if (!o.back && px > 16) { c.save(); c.translate(m * .02, m * .035); frame(m * .01); c.fillStyle = c.strokeStyle = 'rgba(4,30,48,.24)'; c.lineWidth = b * 2; c.fill(); if (b && shape !== 'polaroid') c.stroke(); c.restore(); }
-    if (picked) { frame(3 / View.s); c.strokeStyle = '#ff6a4d'; c.lineWidth = b * 2 + 7 / View.s; c.stroke(); }
+    if ((b || shape === 'polaroid') && px > 16) { c.save(); c.translate(m * .02, m * .035); frame(m * .01); c.fillStyle = c.strokeStyle = 'rgba(4,30,48,.24)'; c.lineWidth = b * 2; c.fill(); if (b) c.stroke(); c.restore(); }
     if (shape === 'polaroid') { frame(0); c.fillStyle = '#fff'; c.fill(); }
     else if (b) { frame(0); c.strokeStyle = '#fff'; c.lineWidth = b * 2; c.stroke(); }
     c.save(); shapePath(c, shape, o.w, o.h); c.clip();
     const img = Pics.pick(o.id, px * Math.min(dpr, 1.5));
+    if (o.fx || o.fy) c.scale(o.fx ? -1 : 1, o.fy ? -1 : 1); // mirrored
     if (img) {
       if (o.fit === 'crop') { const ia = img.width / img.height, oa = o.w / o.h, w = ia > oa ? o.h * ia : o.w, h = ia > oa ? o.h : o.w / ia; c.drawImage(img, -w / 2, -h / 2, w, h); }
       else c.drawImage(img, -o.w / 2, -o.h / 2, o.w, o.h);
@@ -246,24 +250,38 @@ const MapView = (() => {
     }
   }
 
-  // the box with round handles around the selected object
-  function handles(o) {
-    const s = View.s, hw = Math.max(o.w * s / 2 + 12, 34), hh = Math.max(o.h * s / 2 + 12, 34), [cx, cy] = toScreen(o.x, o.y), co = Math.cos(o.r || 0), si = Math.sin(o.r || 0);
-    const P = (x, y) => [cx + x * co - y * si, cy + x * si + y * co];
-    return { box: [P(-hw, -hh), P(hw, -hh), P(hw, hh), P(-hw, hh)], tl: P(-hw, -hh), tr: P(hw, -hh), br: P(hw, hh), bl: P(-hw, hh), n: P(0, -hh), s: P(0, hh), w: P(-hw, 0), e: P(hw, 0), rot: P(0, -hh - 38) };
+  // ---- what is picked up -------------------------------------------------
+  // Several pictures behave as one: an invisible box "G" around them.
+  const GROUP = 'G';
+  function subject(saved) {
+    const look = saved ? get : at, l = sels.map(look).filter(o => o && isPlaced(o));
+    if (!l.length) return null; if (l.length === 1) return l[0];
+    if (!saved && temp.has(GROUP)) return temp.get(GROUP);
+    const [x0, y0, x1, y1] = box(l); return { id: GROUP, t: 'group', x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0, r: 0 };
   }
-  const HANDLES = ['rot', 'tl', 'tr', 'br', 'bl', 'n', 's', 'w', 'e'];
+  const locked = () => sels.some(id => get(id)?.lock);
+
+  // Only dots, no box: the picture itself stays clean.
+  function handles(o) {
+    const s = View.s, hw = Math.max(o.w * s / 2 + 10, 46), hh = Math.max(o.h * s / 2 + 10, 46), [cx, cy] = toScreen(o.x, o.y), co = Math.cos(o.r || 0), si = Math.sin(o.r || 0);
+    const P = (x, y) => [cx + x * co - y * si, cy + x * si + y * co];
+    return { hw, hh, tl: P(-hw, -hh), tr: P(hw, -hh), br: P(hw, hh), bl: P(-hw, hh), n: P(0, -hh), s: P(0, hh), w: P(-hw, 0), e: P(hw, 0), rot: P(0, -hh - 36) };
+  }
+  const dotsFor = o => ['tl', 'tr', 'br', 'bl', ...(o.t === 'group' ? [] : ['n', 's', 'w', 'e']), ...(turnLock ? [] : ['rot'])];
   function drawHandles(o) {
     const h = handles(o); c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    c.strokeStyle = '#ff6a4d'; c.lineWidth = 2; c.beginPath(); h.box.forEach(p => c.lineTo(...p)); c.closePath(); c.stroke();
-    c.beginPath(); c.moveTo(...h.n); c.lineTo(...h.rot); c.stroke();
-    for (const k of HANDLES) {
-      const edge = 'nswe'.includes(k); c.beginPath();
-      if (edge) { c.save(); c.translate(...h[k]); c.rotate((o.r || 0) + (k === 'w' || k === 'e' ? Math.PI / 2 : 0)); c.roundRect(-10, -4.5, 20, 9, 4.5); c.restore(); }
-      else c.arc(...h[k], k === 'rot' ? 11 : 8, 0, TAU);
-      c.fillStyle = k === 'rot' ? '#ff6a4d' : '#fff'; c.fill(); c.strokeStyle = k === 'rot' ? '#fff' : '#ff6a4d'; c.lineWidth = 2; c.stroke();
+    for (const k of dotsFor(o)) {
+      c.beginPath();
+      if ('nswe'.includes(k)) { c.save(); c.translate(...h[k]); c.rotate((o.r || 0) + (k === 'w' || k === 'e' ? Math.PI / 2 : 0)); c.roundRect(-9, -3.5, 18, 7, 3.5); c.restore(); }
+      else c.arc(...h[k], k === 'rot' ? 12 : 7.5, 0, TAU);
+      c.fillStyle = '#fff'; c.fill(); c.strokeStyle = 'rgba(4,30,48,.45)'; c.lineWidth = 1; c.stroke();
     }
-    const [x, y] = h.rot; c.strokeStyle = '#1b0a05'; c.lineWidth = 1.8; c.beginPath(); c.arc(x, y, 5, -.4, 4.4); c.stroke(); c.beginPath(); c.moveTo(x + 1.6, y - 4.6); c.lineTo(x + 5.6, y - 1.6); c.lineTo(x + 6, y - 6); c.stroke();
+    if (turnLock) return;
+    const [x, y] = h.rot; c.strokeStyle = '#0a4c74'; c.lineWidth = 1.8; c.beginPath(); c.arc(x, y, 5.4, -.4, 4.4); c.stroke(); c.beginPath(); c.moveTo(x + 1.6, y - 5); c.lineTo(x + 5.8, y - 1.8); c.lineTo(x + 6.2, y - 6.4); c.stroke();
+  }
+  function drawTicks() { // which pictures are in the group
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    for (const o of sels.map(at)) { if (!o) continue; const [x, y] = toScreen(o.x, o.y); c.beginPath(); c.arc(x, y, 12, 0, TAU); c.fillStyle = '#ff6a4d'; c.fill(); c.strokeStyle = '#1b0a05'; c.lineWidth = 2.4; c.lineCap = c.lineJoin = 'round'; c.beginPath(); c.moveTo(x - 5, y); c.lineTo(x - 1.4, y + 3.8); c.lineTo(x + 5.2, y - 4); c.stroke(); }
   }
 
   let shown = [], shownPlaces = [], counts = new Map(), onPlace = new Map(), stale = true;
@@ -284,7 +302,10 @@ const MapView = (() => {
     for (const o of pics) if (!o.back) drawPhoto(o);
     drawLabels(places, objs, counts);
     if (drawing?.length) { c.setTransform(dpr, 0, 0, dpr, 0, 0); c.beginPath(); drawing.forEach(p => c.lineTo(...toScreen(...p))); c.fillStyle = 'rgba(248,230,178,.55)'; c.fill(); c.strokeStyle = '#ff6a4d'; c.lineWidth = 3; c.lineCap = 'round'; c.stroke(); }
-    if (mode === 'arrange' && sel && at(sel)) drawHandles(at(sel));
+    if (mode === 'arrange' && sels.length && !(act && act.kind !== 'pan' && act.kind !== 'zoom' && temp.size)) { // hidden while you are moving something
+      if (sels.length > 1 || several) drawTicks();
+      const o = subject(); if (o && !locked()) drawHandles(o);
+    }
   }
 
   // ---- moving around ---------------------------------------------------
@@ -322,9 +343,9 @@ const MapView = (() => {
 
   // ---- fingers and mouse -------------------------------------------------
   function hitPhoto(px, py) {
-    const [x, y] = toMap(px, py), slack = 8 / View.s;
-    for (let i = shown.length - 1; i >= 0; i--) {
-      const o = at(shown[i]); if (!o || (o.back && !(mode === 'arrange' && o.id === sel))) continue;
+    const [x, y] = toMap(px, py);
+    for (const slack of [0, 8 / View.s]) for (let i = shown.length - 1; i >= 0; i--) {
+      const o = at(shown[i]); if (!o || (o.back && !(mode === 'arrange' && sels.includes(o.id)))) continue;
       const [lx, ly] = toLocal(o, x, y);
       if (Math.abs(lx) <= o.w / 2 + slack && Math.abs(ly) <= o.h / 2 + slack) return o;
     }
@@ -332,57 +353,94 @@ const MapView = (() => {
   }
   const hitPlace = (px, py) => placeAt(S.objs, ...toMap(px, py));
   function hitHandle(px, py) {
-    if (mode !== 'arrange' || !sel || !at(sel)) return null;
-    const h = handles(at(sel)); let best = null, bd = 24;
-    for (const k of HANDLES) { const d = Math.hypot(h[k][0] - px, h[k][1] - py) + ('nswe'.includes(k) ? 3 : 0); if (d < bd) { bd = d; best = k; } }
+    const o = mode === 'arrange' && !locked() && subject(); if (!o) return null;
+    const h = handles(o); let best = null, bd = 22;
+    for (const k of dotsFor(o)) { const d = Math.hypot(h[k][0] - px, h[k][1] - py) + ('nswe'.includes(k) ? 3 : 0); if (d < bd) { bd = d; best = k; } }
     return best;
   }
+  // on the picked-up picture, or close around it (tiny pictures would be impossible to pinch otherwise)
+  function nearSel(px, py, slack = 0) {
+    const o = mode === 'arrange' && !locked() && subject(); if (!o) return false;
+    const h = handles(o), [cx, cy] = toScreen(o.x, o.y), co = Math.cos(o.r || 0), si = Math.sin(o.r || 0), dx = px - cx, dy = py - cy;
+    return Math.abs(dx * co + dy * si) <= h.hw + slack && Math.abs(-dx * si + dy * co) <= h.hh + slack;
+  }
 
-  const fingers = new Map(); let act = null, travel = 0, lastTap = null, trail = [];
+  const fingers = new Map(); let act = null, travel = 0, lastTap = null, trail = [], holdT, nudT;
   const spot = e => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
 
   // put the object (and all it carries) in a temporary new position
-  function preview(from, to) {
+  function preview(to) {
+    const from = act.base;
+    if (to.t !== 'place') { const z = Math.max(1, .05 / Math.min(to.w, to.h)); to.w *= z; to.h *= z; }
     temp.clear(); temp.set(to.id, to);
-    if (to.t === 'place') for (const k of act.inside) { const o = get(k.id); if (o) temp.set(o.id, carry(from, to, o)); }
-    redraw();
+    for (const k of act.inside) { const o = get(k.id); if (o) temp.set(o.id, carry(from, to, o)); }
+    redraw(); cb.live && cb.live();
   }
-  function grab(o, kind, p) { act = { kind, from: o, p, inside: o.t === 'place' ? descendants(S.objs, o.id) : [] }; }
+  function grab(kind, p) {
+    const now = subject(), base = subject(true);
+    act = { kind, from: now, base, p, inside: base.t === 'place' ? descendants(S.objs, base.id) : base.t === 'group' ? sels.map(get).filter(Boolean) : [] };
+  }
   async function drop() {
     if (!temp.size) return;
-    const main = act.from.id, list = [...temp.values()].map(o => ({ ...o, up: undefined })), o = list.find(q => q.id === main);
-    const skip = new Set([main, ...act.inside.map(k => k.id)]);
-    let word = null;
-    if (!o.back) {
-      const mapNow = new Map(S.objs); mapNow.set(main, o);
+    const group = act.base.t === 'group', list = [...temp.values()].filter(o => o.id !== GROUP).map(o => ({ ...o, up: undefined }));
+    const skip = new Set(group ? [] : [act.base.id, ...act.inside.map(k => k.id)]), words = new Set();
+    for (const o of list) {
+      if (o.back || (!group && o.id !== act.base.id)) continue;
+      const mapNow = new Map(S.objs); mapNow.set(o.id, o);
       let p = placeAt(mapNow, o.x, o.y, skip);
       if (o.t === 'place') while (p && areaOf(p) < areaOf(o)) p = p.parent && get(p.parent);
       const pid = p ? p.id : null;
-      if (pid !== (act.from.parent || null)) { o.parent = pid; word = p ? `Now on ${p.name}` : 'Now out at sea'; }
+      if (pid !== (get(o.id)?.parent || null)) { o.parent = pid; words.add(p ? `Now on ${p.name}` : 'Now out at sea'); }
     }
     const done = save(list); temp.clear(); redraw(); // the new version is in memory at once
-    if (word) cb.toast && cb.toast(word);
+    if (words.size === 1) cb.toast && cb.toast([...words][0]);
+    cb.live && cb.live();
     await done;
   }
 
+  // small steps from buttons, keys and the mouse wheel; saved together when you pause
+  function nudge({ dx = 0, dy = 0, k = 1, turn = 0 }) {
+    const s = subject(); if (!s || locked() || fingers.size) return;
+    if (act?.kind !== 'nudge') grab('nudge');
+    preview({ ...s, x: s.x + dx, y: s.y + dy, w: s.w * k, h: s.h * k, r: tidy((s.r || 0) + turn) });
+    clearTimeout(nudT); nudT = setTimeout(flush, 450);
+  }
+  function flush() { clearTimeout(nudT); if (act?.kind === 'nudge') { drop(); act = null; redraw(); } }
+  const tidy = r => Math.atan2(Math.sin(r), Math.cos(r));
+  const click45 = r => { const q = Math.PI / 4, near = Math.round(r / q) * q; return tidy(Math.abs(r - near) < .05 ? near : r); }; // clicks into straight angles
+
+  function setSels(ids) {
+    sels = ids;
+    refW = subject(true)?.w || 1; cb.select && cb.select(); redraw();
+  }
+  // hold a picture (or right-click it) to pick it up, from anywhere
+  function pickUp(o, p) {
+    if (mode !== 'arrange') { mode = 'arrange'; byHold = true; }
+    if (several || sels.includes(o.id)) { if (!sels.includes(o.id)) setSels([...sels, o.id]); } else setSels([o.id]);
+    navigator.vibrate?.(15); if (p && !locked()) { grab('move', p); act.held = true; } else act = { kind: 'none', held: true };
+    redraw();
+  }
+
+  canvas.addEventListener('contextmenu', e => { e.preventDefault(); const o = hitPhoto(...spot(e)); if (o && !o.back && e.pointerType === 'mouse' && mode !== 'draw') { flush(); pickUp(o); act = null; } });
   canvas.addEventListener('pointerdown', e => {
     if (e.button > 0) return;
-    cancelAnimationFrame(tween); canvas.focus({ preventScroll: true });
+    flush(); cancelAnimationFrame(tween); clearTimeout(holdT); canvas.focus({ preventScroll: true });
     try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
     const p = spot(e); fingers.set(e.pointerId, p);
     if (fingers.size === 1) {
       travel = 0; trail = [[...p, e.timeStamp]];
-      const h = hitHandle(...p), ph = mode === 'arrange' && !h && hitPhoto(...p), s = sel && at(sel);
-      if (mode === 'draw') { drawing = [toMap(...p)]; act = { kind: 'draw' }; }
-      else if (h) { grab(s, h, p); }
-      else if (ph) { grab(ph, 'move', p); if (ph.id !== sel) { sel = ph.id; cb.select && cb.select(sel); redraw(); } }
-      else if (mode === 'arrange' && s && s.t === 'place' && inPlace(S.objs, s, ...toMap(...p))) grab(s, 'move', p);
+      const h = hitHandle(...p), ph = hitPhoto(...p), free = mode === 'arrange' && !byHold && !several;
+      if (mode === 'draw') { drawing = [toMap(...p)]; act = { kind: 'draw' }; return; }
+      if (h) grab(h, p);
+      else if (nearSel(...p) && (subject().t !== 'place' || inPlace(S.objs, subject(), ...toMap(...p)))) grab('move', p); // what is picked up comes first, even under other pictures
+      else if (free && ph && !ph.lock) { setSels([ph.id]); grab('move', p); }
       else act = { kind: 'pan' };
+      if (act.kind === 'pan' && ph && !ph.back) holdT = setTimeout(() => { if (fingers.size === 1 && travel < 8) pickUp(get(ph.id), fingers.values().next().value); }, 380);
     } else if (fingers.size === 2) {
-      const [a, b] = [...fingers.values()], s = sel && at(sel);
+      const [a, b] = [...fingers.values()], mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
       if (mode === 'draw') drawing = null;
-      // two fingers on the selected picture: turn and resize it. Anywhere else: zoom the map.
-      if (mode === 'arrange' && s && act?.from?.id === s.id) act = { ...act, kind: 'pinch', from: s, base: get(sel), a, b };
+      // two fingers on or around what is picked up: resize and turn it. Anywhere else: zoom the map.
+      if (nearSel(...a, 16) || nearSel(...b, 16) || nearSel(...mid, 16)) { grab('pinch'); act.a = a; act.b = b; act.turned = null; }
       else { temp.clear(); act = { kind: 'zoom' }; }
       travel = 99;
     }
@@ -392,6 +450,7 @@ const MapView = (() => {
     if (!fingers.has(e.pointerId)) { if (e.pointerType === 'mouse') hover(...spot(e)); return; }
     const old = fingers.get(e.pointerId), p = spot(e), before = [...fingers.values()];
     fingers.set(e.pointerId, p); travel += Math.hypot(p[0] - old[0], p[1] - old[1]);
+    if (travel >= 8) clearTimeout(holdT);
     if (!act) return;
     if (act.kind === 'pan') { View.x -= (p[0] - old[0]) / View.s; View.y -= (p[1] - old[1]) / View.s; trail.push([...p, e.timeStamp]); if (trail.length > 6) trail.shift(); return moved(); }
     if (act.kind === 'draw') { if (drawing) { const q = toMap(...p), l = drawing[drawing.length - 1]; if (Math.hypot(q[0] - l[0], q[1] - l[1]) * View.s > 4) drawing.push(q); redraw(); } return; }
@@ -402,22 +461,23 @@ const MapView = (() => {
       View.x -= (n[0] - m[0]) / View.s; View.y -= (n[1] - m[1]) / View.s;
       return zoomAt(...n, d ? Math.hypot(a2[0] - b2[0], a2[1] - b2[1]) / d : 1);
     }
-    if (travel < 5) return;
+    if (travel < 5 || !act.base) return;
     const f = act.from, o = { ...f };
     if (act.kind === 'pinch') {
       if (fingers.size < 2) return;
       const [a, b] = [...fingers.values()], k = Math.hypot(a[0] - b[0], a[1] - b[1]) / (Math.hypot(act.a[0] - act.b[0], act.a[1] - act.b[1]) || 1);
-      const turn = Math.atan2(b[1] - a[1], b[0] - a[0]) - Math.atan2(act.b[1] - act.a[1], act.b[0] - act.a[0]);
+      // resizing should not tilt a picture by accident: turning starts after about 7 degrees
+      let turn = tidy(Math.atan2(b[1] - a[1], b[0] - a[0]) - Math.atan2(act.b[1] - act.a[1], act.b[0] - act.a[0]));
+      if (turnLock) turn = 0; else if (act.turned == null) { if (Math.abs(turn) > .12) act.turned = Math.sign(turn) * .12; turn = 0; } else turn -= act.turned;
+      const r = click45((f.r || 0) + turn); if (turn) turn = r - (f.r || 0);
       const m0 = toMap((act.a[0] + act.b[0]) / 2, (act.a[1] + act.b[1]) / 2), m1 = toMap((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), dx = f.x - m0[0], dy = f.y - m0[1];
       Object.assign(o, { w: f.w * k, h: f.h * k, r: (f.r || 0) + turn, x: m1[0] + (dx * Math.cos(turn) - dy * Math.sin(turn)) * k, y: m1[1] + (dx * Math.sin(turn) + dy * Math.cos(turn)) * k });
-      return preview(act.base, o);
+      return preview(o);
     }
     const [mx, my] = toMap(...p), [sx, sy] = toMap(...act.p), min = 6 / View.s;
     if (act.kind === 'move') { o.x = f.x + mx - sx; o.y = f.y + my - sy; }
     else if (act.kind === 'rot') {
-      let r = (f.r || 0) + Math.atan2(my - f.y, mx - f.x) - Math.atan2(sy - f.y, sx - f.x);
-      const q = Math.PI / 4, near = Math.round(r / q) * q; o.r = Math.abs(r - near) < .05 ? near : r; // clicks into straight angles
-      o.r = Math.atan2(Math.sin(o.r), Math.cos(o.r));
+      o.r = click45((f.r || 0) + Math.atan2(my - f.y, mx - f.x) - Math.atan2(sy - f.y, sx - f.x));
     } else {
       const [ax, ay] = toLocal(f, sx, sy), [bx, by] = toLocal(f, mx, my), dx = bx - ax, dy = by - ay, k = act.kind;
       if (k.length === 2) { // a corner: bigger or smaller, same proportions, opposite corner stays
@@ -429,11 +489,12 @@ const MapView = (() => {
         [o.x, o.y] = toWorld(f, hor ? sh : 0, hor ? 0 : sh);
       }
     }
-    preview(f, o);
+    preview(o);
   });
 
   function lift(e) {
     if (!fingers.delete(e.pointerId)) return;
+    clearTimeout(holdT);
     const a = act;
     if (fingers.size) { // one finger of two lifted
       if (a?.kind === 'pinch') { drop(); act = { kind: 'none' }; } else if (a?.kind === 'zoom') act = { kind: 'pan' };
@@ -444,9 +505,9 @@ const MapView = (() => {
     if (travel >= 5) {
       if (temp.size) drop();
       else if (a?.kind === 'pan') glide(e.timeStamp);
-      act = null; return;
+      act = null; redraw(); return;
     }
-    act = null; temp.clear(); tap(...spot(e), e.timeStamp);
+    act = null; temp.clear(); if (a?.held) return redraw(); tap(...spot(e), e.timeStamp);
   }
   canvas.addEventListener('pointerup', lift);
   canvas.addEventListener('pointercancel', lift);
@@ -461,26 +522,30 @@ const MapView = (() => {
 
   function tap(px, py, t) {
     if (lastTap && t - lastTap.t < 320 && Math.hypot(lastTap.x - px, lastTap.y - py) < 24 && !lastTap.hit) { lastTap = null; const [x, y] = toMap(px, py), s = clamp(View.s * 2.2, S_MIN, S_MAX); return flyTo({ x: x - (px - W / 2) / s, y: y - (py - H / 2) / s, s }); }
-    const o = hitPhoto(px, py) || hitPlace(px, py);
+    const ph = hitPhoto(px, py), o = ph || hitPlace(px, py);
     lastTap = { x: px, y: py, t, hit: o?.t === 'photo' };
-    if (mode === 'arrange') { sel = o ? o.id : null; cb.select && cb.select(sel); redraw(); }
-    else cb.tap && cb.tap(o);
+    if (mode !== 'arrange') return cb.tap && cb.tap(o);
+    if (several) { if (ph) setSels(sels.includes(ph.id) ? sels.filter(i => i !== ph.id) : [...sels, ph.id]); return; }
+    if (byHold) { if (nearSel(px, py)) return; byHold = false; mode = 'explore'; return setSels([]); } // tap elsewhere: done
+    setSels(o ? [o.id] : []);
   }
   function hover(px, py) {
     const h = hitHandle(px, py);
-    canvas.style.cursor = mode === 'draw' ? 'crosshair' : h ? (h === 'rot' ? 'grab' : 'pointer') : hitPhoto(px, py) ? (mode === 'arrange' ? 'move' : 'pointer') : 'grab';
+    canvas.style.cursor = mode === 'draw' ? 'crosshair' : h ? (h === 'rot' ? 'grab' : 'pointer') : nearSel(px, py) ? 'move' : hitPhoto(px, py) ? (mode === 'arrange' ? 'move' : 'pointer') : 'grab';
   }
-  canvas.addEventListener('wheel', e => { e.preventDefault(); cancelAnimationFrame(tween); const d = e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY; zoomAt(...spot(e), Math.exp(-clamp(d, -240, 240) * (e.ctrlKey ? .01 : .0018))); }, { passive: false });
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault(); cancelAnimationFrame(tween); const raw = e.deltaY || e.deltaX, d = clamp(e.deltaMode === 1 ? raw * 30 : raw, -240, 240), p = spot(e);
+    if (nearSel(...p)) return nudge(e.shiftKey ? (turnLock ? {} : { turn: d * .0015 }) : { k: Math.exp(-d * (e.ctrlKey ? .006 : .0009)) }); // like Concepts: wheel resizes, Shift and wheel turns
+    zoomAt(...p, Math.exp(-d * (e.ctrlKey ? .01 : .0018)));
+  }, { passive: false });
   canvas.addEventListener('keydown', e => {
-    const a = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    const a = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key], o = mode === 'arrange' && subject();
     if (a) {
-      e.preventDefault();
-      const o = mode === 'arrange' && sel && at(sel), st = (o ? (e.shiftKey ? 20 : 3) : 80) / View.s;
-      if (o) { act = { from: o, inside: o.t === 'place' ? descendants(S.objs, o.id) : [] }; preview(o, { ...o, x: o.x + a[0] * st, y: o.y + a[1] * st }); drop(); act = null; }
-      else { View.x += a[0] * st; View.y += a[1] * st; moved(); }
+      e.preventDefault(); const st = (o ? (e.shiftKey ? 20 : 3) : 80) / View.s;
+      if (o) nudge({ dx: a[0] * st, dy: a[1] * st }); else { View.x += a[0] * st; View.y += a[1] * st; moved(); }
     }
-    else if (e.key === '+' || e.key === '=') zoomAt(W / 2, H / 2, 1.4);
-    else if (e.key === '-') zoomAt(W / 2, H / 2, 1 / 1.4);
+    else if (e.key === '+' || e.key === '=') o ? nudge({ k: 1.05 }) : zoomAt(W / 2, H / 2, 1.4);
+    else if (e.key === '-') o ? nudge({ k: 1 / 1.05 }) : zoomAt(W / 2, H / 2, 1 / 1.4);
     else if (e.key === '0') showAll();
   });
 
@@ -496,8 +561,14 @@ const MapView = (() => {
   return {
     on: cb, redraw, showAll, show, flyTo, box, zoom: f => zoomAt(W / 2, H / 2, f), center: () => [View.x, View.y], view: View,
     toScreen, get size() { return [W, H]; },
-    get mode() { return mode; }, get sel() { return sel; },
-    setMode(m) { mode = m; if (m !== 'arrange') sel = null; drawing = null; temp.clear(); canvas.style.cursor = ''; redraw(); },
-    select(id) { sel = id; redraw(); }, setOpen(id) { open = id; redraw(); }
+    get mode() { return mode; }, get sels() { return sels.filter(get); }, get several() { return several; }, get turnLock() { return turnLock; }, get locked() { return locked(); },
+    setMode(m) { flush(); mode = m; byHold = false; several = false; drawing = null; temp.clear(); canvas.style.cursor = ''; if (m !== 'arrange') setSels([]); else setSels(sels); },
+    select(id) { flush(); several = false; setSels(id ? [].concat(id) : []); },
+    setSeveral(on) { flush(); several = on; cb.select && cb.select(); redraw(); },
+    setTurnLock(on) { turnLock = on; setting.set('turnLock', on); cb.select && cb.select(); redraw(); },
+    nudge, flush, setOpen() { redraw(); },
+    measure() { const o = subject(); return o ? { size: Math.round(o.w / refW * 100), angle: ((Math.round((o.r || 0) * 180 / Math.PI) % 360) + 360) % 360 } : null; },
+    setSize(pct) { const o = subject(); if (o) { nudge({ k: pct / 100 * refW / o.w }); flush(); } },
+    setAngle(deg) { const o = subject(); if (o) { nudge({ turn: deg * Math.PI / 180 - (o.r || 0) }); flush(); } }
   };
 })();
