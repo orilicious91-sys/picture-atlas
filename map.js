@@ -1,0 +1,503 @@
+// ---------------------------------------------------------------
+// map.js : draws the map and handles fingers, mouse and keyboard.
+// The map is one <canvas>. View.x, View.y is the point in the middle
+// of the screen and View.s is the zoom (screen pixels per map unit).
+// ---------------------------------------------------------------
+const TAU = Math.PI * 2;
+
+// The kinds of ground a place can have. fill = colour, edge = coastline,
+// decor = what is scattered on it, lab = dark or light label.
+const KINDS = {
+  meadow:  { label: 'Island green', fill: '#d5e39a', edge: '#f7e7b4', decor: 'grass' },
+  sand:    { label: 'Beach', fill: '#f8e6b2', edge: '#fff6da', decor: 'shell' },
+  grove:   { label: 'Palm grove', fill: '#5cb878', edge: '#a9d98f', decor: 'palm' },
+  lagoon:  { label: 'Lagoon', fill: '#46d5d7', edge: '#d6fbf4', decor: 'ripple' },
+  village: { label: 'White village', fill: '#f6f8f8', edge: '#d3dde1', decor: 'house' },
+  rock:    { label: 'Cliffs', fill: '#c0a690', edge: '#e2d2c2', decor: 'stone' },
+  flowers: { label: 'Flower field', fill: '#f6c4d3', edge: '#fde8ee', decor: 'flower' },
+  snow:    { label: 'Snow', fill: '#eaf4fb', edge: '#ffffff', decor: 'pine' },
+  storm:   { label: 'Storm', fill: '#6c6990', edge: '#a5a1c4', decor: 'cloud', light: true },
+  night:   { label: 'Night', fill: '#24305f', edge: '#5666a8', decor: 'spark', light: true },
+  ocean:   { label: 'Open sea', sea: true },
+  outline: { label: 'Outline only', bare: true }
+};
+
+const SHAPES = { rect: 'Rectangle', round: 'Rounded', polaroid: 'Polaroid', circle: 'Circle', arch: 'Arch', heart: 'Heart', star: 'Star', hex: 'Hexagon', diamond: 'Diamond', drop: 'Drop', cloud: 'Cloud', wave: 'Wave' };
+
+// Adds the outline of a shape, w by h, centred on 0,0. Also used for the buttons.
+function shapePath(c, shape, w, h) {
+  const a = w / 2, b = h / 2, X = v => v * a, Y = v => v * b;
+  c.beginPath();
+  switch (shape) {
+    case 'rect': case 'polaroid': c.rect(-a, -b, w, h); return;
+    case 'circle': c.ellipse(0, 0, a, b, 0, 0, TAU); break;
+    case 'arch': { const k = Math.min(b * 2, a); c.moveTo(-a, b); c.lineTo(-a, -b + k); c.ellipse(0, -b + k, a, k, 0, Math.PI, TAU); c.lineTo(a, b); break; }
+    case 'heart': c.moveTo(0, b); c.bezierCurveTo(X(-.5), Y(.55), X(-1), Y(.15), X(-1), Y(-.38)); c.bezierCurveTo(X(-1), Y(-1.12), X(-.2), Y(-1.2), 0, Y(-.55)); c.bezierCurveTo(X(.2), Y(-1.2), X(1), Y(-1.12), X(1), Y(-.38)); c.bezierCurveTo(X(1), Y(.15), X(.5), Y(.55), 0, b); break;
+    case 'star': for (let i = 0; i < 10; i++) { const k = i % 2 ? .52 : 1, t = -Math.PI / 2 + i * Math.PI / 5; c.lineTo(X(Math.cos(t) * k * 1.05), Y(Math.sin(t) * k * 1.05 + .05)); } break;
+    case 'hex': for (let i = 0; i < 6; i++) { const t = i * Math.PI / 3; c.lineTo(X(Math.cos(t)), Y(Math.sin(t) * 1.1547)); } break;
+    case 'diamond': c.moveTo(0, -b); c.lineTo(a, 0); c.lineTo(0, b); c.lineTo(-a, 0); break;
+    case 'drop': c.moveTo(0, -b); c.bezierCurveTo(X(.35), Y(-.45), X(1), Y(-.1), X(1), Y(.32)); c.bezierCurveTo(X(1), Y(.75), X(.5), b, 0, b); c.bezierCurveTo(X(-.5), b, X(-1), Y(.75), X(-1), Y(.32)); c.bezierCurveTo(X(-1), Y(-.1), X(-.35), Y(-.45), 0, -b); break;
+    case 'cloud': c.moveTo(X(-.6), Y(.9)); c.bezierCurveTo(X(-1.1), Y(.95), X(-1.12), Y(.05), X(-.68), Y(0)); c.bezierCurveTo(X(-.75), Y(-.7), X(-.25), Y(-.85), X(-.1), Y(-.55)); c.bezierCurveTo(X(.05), Y(-1.2), X(.72), Y(-1.05), X(.62), Y(-.25)); c.bezierCurveTo(X(1.12), Y(-.25), X(1.12), Y(.9), X(.62), Y(.9)); break;
+    case 'wave': c.moveTo(-a, Y(-.8)); c.bezierCurveTo(X(-.6), Y(-1.12), X(-.35), Y(-1.05), 0, Y(-.85)); c.bezierCurveTo(X(.35), Y(-.65), X(.6), Y(-.6), a, Y(-.88)); c.lineTo(a, Y(.8)); c.bezierCurveTo(X(.6), Y(1.12), X(.35), Y(1.05), 0, Y(.85)); c.bezierCurveTo(X(-.35), Y(.65), X(-.6), Y(.6), -a, Y(.88)); break;
+    default: c.roundRect(-a, -b, w, h, Math.min(w, h) * .12); return;
+  }
+  c.closePath();
+}
+
+// ---- the picture files, loaded only when they are needed --------------
+const Pics = {
+  micro: new Map(), thumb: new Map(), full: new Map(), busy: new Set(), failed: new Set(),
+  // keep the most recently used ones, let the rest go
+  touch(map, id, max) { const v = map.get(id); if (v) { map.delete(id); map.set(id, v); } while (map.size > max) { const [k, old] = map.entries().next().value; old.close && old.close(); map.delete(k); } return v; },
+  drop(id) { for (const m of [this.micro, this.thumb, this.full]) m.delete(id); this.failed.delete(id); this.failed.delete(id + 'full'); },
+  want(id, big) {
+    const key = id + (big ? 'full' : '');
+    if (this.busy.has(key) || this.failed.has(key) || !S.have.has(id) || this.busy.size > 8) return;
+    this.busy.add(key);
+    (async () => {
+      const row = await dbGet('img', id);
+      const blob = big ? row.full : row.thumb;
+      const img = blob.type === 'image/svg+xml' ? await loadImg(blob) : await createImageBitmap(blob);
+      (big ? this.full : this.thumb).set(id, img);
+      if (!big && !this.micro.has(id)) {
+        const c = document.createElement('canvas'), k = 56 / Math.max(img.width, img.height);
+        c.width = Math.max(1, img.width * k); c.height = Math.max(1, img.height * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        this.micro.set(id, c);
+      }
+    })().catch(() => this.failed.add(key)).finally(() => { this.busy.delete(key); MapView.redraw(); });
+  },
+  // the best version for this size on screen
+  pick(id, px) {
+    if (px > 420) { const f = this.touch(this.full, id, 14); if (f) return f; this.want(id, true); }
+    if (px > 64 || !this.micro.has(id)) { const t = this.touch(this.thumb, id, 260); if (t) return t; this.want(id, false); }
+    return this.micro.get(id);
+  }
+};
+function loadImg(blob) {
+  return new Promise((ok, no) => { const u = URL.createObjectURL(blob), i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = u; });
+}
+
+// ---- little drawings scattered on places ------------------------------
+const DECOR = {
+  palm(c) { c.lineCap = 'round'; c.strokeStyle = '#7a5230'; c.lineWidth = .13; c.beginPath(); c.moveTo(0, .5); c.quadraticCurveTo(.02, .1, .1, -.18); c.stroke(); c.strokeStyle = '#1d7543'; c.lineWidth = .16; c.beginPath(); for (const [x, y, u, v] of [[-.25, -.38, -.45, 0], [.4, -.42, .5, -.04], [-.1, -.6, -.4, -.4], [.32, -.62, .5, -.42], [.08, -.45, .12, -.58]]) { c.moveTo(.1, -.18); c.quadraticCurveTo(x, y, u, v); } c.stroke(); },
+  house(c, n) { c.fillStyle = '#fff'; c.strokeStyle = '#a9bac2'; c.lineWidth = .03; c.beginPath(); c.rect(-.32, -.05, .64, .5); c.fill(); c.stroke(); c.fillStyle = '#2a5fd0'; if (n % 3 === 0) { c.beginPath(); c.arc(0, -.05, .24, Math.PI, 0); c.fill(); } c.fillRect(-.08, .15, .16, .3); c.fillRect(.15, .06, .1, .1); },
+  stone(c) { c.fillStyle = '#9b8371'; c.beginPath(); c.moveTo(-.4, .25); c.lineTo(-.22, -.15); c.lineTo(.08, -.25); c.lineTo(.4, .25); c.fill(); c.fillStyle = '#d6c3b2'; c.beginPath(); c.moveTo(-.22, -.15); c.lineTo(.08, -.25); c.lineTo(.02, .02); c.fill(); },
+  shell(c, n) { c.fillStyle = n % 4 === 0 ? '#ff8f77' : '#e2c888'; if (n % 4 === 0) { c.beginPath(); for (let i = 0; i < 10; i++) { const t = i * TAU / 10 - .3, k = i % 2 ? .09 : .2; c.lineTo(Math.cos(t) * k, Math.sin(t) * k); } c.fill(); } else for (const [x, y, q] of [[0, 0, .06], [.32, .12, .05], [-.25, .2, .045]]) { c.beginPath(); c.arc(x, y, q, 0, TAU); c.fill(); } },
+  grass(c) { c.strokeStyle = '#9db85f'; c.lineWidth = .06; c.lineCap = 'round'; c.beginPath(); c.moveTo(-.12, .15); c.lineTo(-.18, -.1); c.moveTo(0, .15); c.lineTo(0, -.18); c.moveTo(.12, .15); c.lineTo(.2, -.08); c.stroke(); },
+  ripple(c) { c.strokeStyle = 'rgba(255,255,255,.75)'; c.lineWidth = .05; c.lineCap = 'round'; c.beginPath(); c.moveTo(-.4, 0); c.quadraticCurveTo(-.2, -.18, 0, 0); c.quadraticCurveTo(.2, .18, .4, 0); c.stroke(); },
+  flower(c, n) { c.fillStyle = ['#ff6a8d', '#ffffff', '#ffb84d'][n % 3]; c.beginPath(); for (let i = 0; i < 5; i++) { const t = i * TAU / 5; c.moveTo(Math.cos(t) * .13, Math.sin(t) * .13); c.arc(Math.cos(t) * .13, Math.sin(t) * .13, .1, 0, TAU); } c.fill(); c.fillStyle = '#ffd84d'; c.beginPath(); c.arc(0, 0, .07, 0, TAU); c.fill(); },
+  pine(c) { c.fillStyle = '#3f7f78'; c.beginPath(); c.moveTo(0, -.5); c.lineTo(.28, 0); c.lineTo(.12, 0); c.lineTo(.36, .38); c.lineTo(-.36, .38); c.lineTo(-.12, 0); c.lineTo(-.28, 0); c.fill(); },
+  cloud(c, n) { c.fillStyle = '#4d4a6e'; c.beginPath(); c.arc(-.22, 0, .18, 0, TAU); c.arc(.02, -.1, .24, 0, TAU); c.arc(.26, 0, .17, 0, TAU); c.rect(-.24, 0, .5, .17); c.fill(); if (n % 2 === 0) { c.strokeStyle = '#ffd84d'; c.lineWidth = .06; c.lineJoin = 'round'; c.beginPath(); c.moveTo(.06, .18); c.lineTo(-.06, .34); c.lineTo(.05, .34); c.lineTo(-.06, .52); c.stroke(); } },
+  spark(c, n) { c.fillStyle = '#ffeeb0'; c.beginPath(); c.arc(0, 0, n % 3 ? .05 : .1, 0, TAU); c.fill(); }
+};
+const sprites = new Map(), decorSpots = new WeakMap();
+function sprite(kind, n) {
+  const v = n % 12, k = kind + v;
+  if (!sprites.has(k)) { const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d'); x.translate(64, 64); x.scale(100, 100); DECOR[kind](x, v); sprites.set(k, c); }
+  return sprites.get(k);
+}
+function spotsFor(p) { // the same scatter every time for the same outline
+  let s = decorSpots.get(p.pts);
+  if (s) return s;
+  s = []; let seed = 7;
+  for (const q of p.pts) seed = (seed * 31 + Math.round((q[0] + 1) * 1e4) * 17 + Math.round((q[1] + 1) * 1e4)) >>> 0;
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296, poly = outline(p);
+  for (let i = 0; i < 900 && s.length < 46; i++) {
+    const x = rnd() - .5, y = rnd() - .5;
+    if (inPolygon(poly, x, y) && s.every(q => Math.hypot(q[0] - x, q[1] - y) > .085)) s.push([x, y, s.length]);
+  }
+  s.sort((a, b) => a[1] - b[1]);
+  decorSpots.set(p.pts, s);
+  return s;
+}
+
+// ---- the map itself ---------------------------------------------------
+const MapView = (() => {
+  const canvas = document.getElementById('map'), c = canvas.getContext('2d');
+  const View = Object.assign({ x: 455, y: 360, s: 1 }, setting.get('view', {}));
+  let W = 0, H = 0, dpr = 1, queued = false, mode = 'explore', sel = null, open = null, drawing = null, tween = 0;
+  const temp = new Map(); // positions while something is being dragged, before they are saved
+  const cb = {};          // what the rest of the app wants to hear about
+  const at = id => temp.get(id) || get(id);
+  const all = t => live(t).map(o => temp.get(o.id) || o).filter(isPlaced);
+  const S_MIN = .02, S_MAX = 400;
+
+  const toScreen = (x, y) => [(x - View.x) * View.s + W / 2, (y - View.y) * View.s + H / 2];
+  const toMap = (px, py) => [(px - W / 2) / View.s + View.x, (py - H / 2) / View.s + View.y];
+  const redraw = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; draw(); }); } };
+
+  // move the pen so that 0,0 is the centre of an object
+  function pen(o) { c.setTransform(dpr, 0, 0, dpr, 0, 0); c.translate(...toScreen(o.x, o.y)); c.rotate(o.r || 0); c.scale(View.s, View.s); }
+  function coast(p) { c.beginPath(); for (const [x, y] of outline(p)) c.lineTo(x * p.w, y * p.h); c.closePath(); }
+  const onScreen = o => { const [x, y] = toScreen(o.x, o.y), r = radius(o) * View.s + 40; return x > -r && y > -r && x < W + r && y < H + r; };
+
+  function drawSea() {
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const dark = document.documentElement.dataset.dark === '1';
+    const g = c.createLinearGradient(0, 0, W * .3, H);
+    g.addColorStop(0, dark ? '#12617f' : '#45bfd8'); g.addColorStop(1, dark ? '#06283f' : '#0f7fa8');
+    c.fillStyle = g; c.fillRect(0, 0, W, H);
+    const step = 74 * Math.pow(2, -Math.round(Math.log2(View.s))) , px = step * View.s;
+    const [x0, y0] = toMap(0, 0); c.beginPath();
+    const row0 = Math.floor(y0 / (step * .62));
+    for (let r = row0; ; r++) {
+      const sy = toScreen(0, r * step * .62)[1]; if (sy > H + 10) break;
+      let sx = toScreen((Math.floor(x0 / step) + (r & 1 ? .5 : 0)) * step, 0)[0];
+      for (; sx < W + px; sx += px) { c.moveTo(sx, sy); c.quadraticCurveTo(sx + 5, sy - 4, sx + 10, sy); c.quadraticCurveTo(sx + 15, sy + 4, sx + 20, sy); }
+    }
+    c.strokeStyle = 'rgba(255,255,255,.2)'; c.lineWidth = 1.4; c.lineCap = 'round'; c.stroke();
+  }
+
+  function drawPlace(p, objs) {
+    const k = KINDS[p.kind] || KINDS.meadow, ups = chain(objs, p).map(a => at(a.id)).filter(isPlaced), picked = p.id === open || p.id === sel;
+    c.save();
+    for (const a of ups) if (!KINDS[a.kind]?.sea) { pen(a); coast(a); c.clip(); }
+    pen(p);
+    const land = ups.every(a => KINDS[a.kind]?.sea), m = Math.min(p.w, p.h);
+    c.lineJoin = 'round';
+    if (land && !k.sea && !k.bare) { // shallow water around an island
+      c.strokeStyle = 'rgba(190,247,243,.3)'; c.lineWidth = m * .13; coast(p); c.stroke();
+      c.strokeStyle = 'rgba(205,250,246,.55)'; c.lineWidth = m * .055; c.stroke();
+    }
+    coast(p);
+    if (k.sea) { c.fillStyle = 'rgba(255,255,255,.1)'; c.fill(); }
+    else if (!k.bare) {
+      c.fillStyle = k.fill; c.fill();
+      c.save(); c.clip(); c.strokeStyle = k.edge; c.lineWidth = m * (land ? .05 : .03); c.stroke();
+      const size = clamp(Math.sqrt(p.w * p.h) * .085, 4, 26);
+      const near = 1 - clamp((size * View.s - 70) / 70, 0, 1); // the scenery fades when you come close, leaving the pictures
+      if (k.decor && size * View.s > 5 && near) {
+        c.globalAlpha = near;
+        for (const [x, y, n] of spotsFor(p)) c.drawImage(sprite(k.decor, n), x * p.w - size * .64, y * p.h - size * .64, size * 1.28, size * 1.28);
+        c.globalAlpha = 1;
+      }
+      c.restore();
+    }
+    if (k.sea || k.bare) { coast(p); c.setLineDash([7 / View.s, 6 / View.s]); c.lineWidth = 1.6 / View.s; c.strokeStyle = 'rgba(255,255,255,.85)'; c.stroke(); c.setLineDash([]); }
+    if (picked) { coast(p); c.lineWidth = 3 / View.s; c.strokeStyle = '#ff6a4d'; c.stroke(); }
+    c.restore();
+  }
+
+  function drawPhoto(o) {
+    const px = Math.max(o.w, o.h) * View.s;
+    if (px < 7) { // far away: just a dot, like a pin seen from space
+      const [x, y] = toScreen(o.x, o.y); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      c.beginPath(); c.arc(x, y, clamp(px / 2, 1.4, 3.2), 0, TAU); c.fillStyle = o.col || '#fff'; c.fill(); c.lineWidth = 1; c.strokeStyle = 'rgba(255,255,255,.9)'; c.stroke(); return;
+    }
+    pen(o); c.lineJoin = 'round';
+    const m = Math.min(o.w, o.h), b = o.back || o.border === false ? 0 : m * .045, shape = o.shape || 'round', picked = o.id === open || o.id === sel;
+    const frame = grow => {
+      if (shape === 'polaroid') { const e = m * .06 + grow; c.beginPath(); c.rect(-o.w / 2 - e, -o.h / 2 - e, o.w + 2 * e, o.h + 2 * e + m * .16); }
+      else shapePath(c, shape, o.w, o.h);
+    };
+    if (!o.back && px > 16) { c.save(); c.translate(m * .02, m * .035); frame(m * .01); c.fillStyle = c.strokeStyle = 'rgba(4,30,48,.24)'; c.lineWidth = b * 2; c.fill(); if (b && shape !== 'polaroid') c.stroke(); c.restore(); }
+    if (picked) { frame(3 / View.s); c.strokeStyle = '#ff6a4d'; c.lineWidth = b * 2 + 7 / View.s; c.stroke(); }
+    if (shape === 'polaroid') { frame(0); c.fillStyle = '#fff'; c.fill(); }
+    else if (b) { frame(0); c.strokeStyle = '#fff'; c.lineWidth = b * 2; c.stroke(); }
+    c.save(); shapePath(c, shape, o.w, o.h); c.clip();
+    const img = Pics.pick(o.id, px * Math.min(dpr, 1.5));
+    if (img) {
+      if (o.fit === 'crop') { const ia = img.width / img.height, oa = o.w / o.h, w = ia > oa ? o.h * ia : o.w, h = ia > oa ? o.h : o.w / ia; c.drawImage(img, -w / 2, -h / 2, w, h); }
+      else c.drawImage(img, -o.w / 2, -o.h / 2, o.w, o.h);
+    } else { c.fillStyle = o.col || '#cfe3ea'; c.fillRect(-o.w / 2, -o.h / 2, o.w, o.h); }
+    c.restore();
+  }
+
+  // Names appear when a place is big enough to read and fade out as you
+  // zoom in, giving way to the pictures.
+  let labelSpot = new Map();
+  // the best spot for a name: well inside the place, away from its pictures and smaller places
+  function anchor(p, kids, pics) {
+    const ups = chain(S.objs, p).map(u => at(u.id)).filter(u => isPlaced(u) && !KINDS[u.kind]?.sea);
+    const key = [p.w, p.h, p.r || 0, ...[...ups, ...kids, ...pics].flatMap(k => [k.x - p.x, k.y - p.y, k.w])].map(v => Math.round(v * 4)).join();
+    const a = labelSpot.get(p.id); if (a && a.key === key) return a.at;
+    const poly = outline(p), m = Math.sqrt(p.w * p.h), lw = m * .036 * p.name.length, lh = m * .1; let best = [0, 0], score = -Infinity;
+    for (let i = -9; i <= 9; i++) for (let j = -9; j <= 9; j++) {
+      const x = i / 20, y = j / 20; if (!inPolygon(poly, x, y)) continue;
+      const [wx, wy] = toWorld(p, x * p.w, y * p.h); if (!ups.every(u => inOutline(u, wx, wy))) continue;
+      let d = Infinity; for (const [u, v] of poly) d = Math.min(d, Math.hypot((u - x) * p.w * .6, (v - y) * p.h));
+      d -= Math.abs(x) * p.w * .1 + Math.abs(y) * p.h * .1;
+      for (const o of pics) { const ox = Math.min(wx + lw, o.x + o.w / 2) - Math.max(wx - lw, o.x - o.w / 2), oy = Math.min(wy + lh, o.y + o.h / 2) - Math.max(wy - lh, o.y - o.h / 2); if (ox > 0 && oy > 0) d -= m * .02 + ox * oy / m * 3; }
+      for (const k of kids) for (const t of [-1, -.5, 0, .5, 1]) if (inOutline(k, wx + lw * t, wy)) d -= m * .07;
+      if (d > score) { score = d; best = [x, y]; }
+    }
+    labelSpot.set(p.id, { key, at: best }); return best;
+  }
+  function drawLabels(places, objs, counts) {
+    c.setTransform(dpr, 0, 0, dpr, 0, 0); c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
+    const used = [], view = Math.min(W, H);
+    for (const p of places) {
+      const size = Math.sqrt(p.w * p.h) * View.s, deep = chain(objs, p).length, kids = places.filter(k => k.parent === p.id);
+      const gone = kids.length ? [.9, 1.3] : [1.25, 1.9];
+      let a = clamp((size - 34) / 20, 0, 1) * (1 - clamp((size / view - gone[0]) / (gone[1] - gone[0]), 0, 1));
+      if (a <= .02 || !onScreen(p)) continue;
+      const [ax, ay] = anchor(p, kids, onPlace.get(p.id) || []), [x, y] = toScreen(...toWorld(p, ax * p.w, ay * p.h));
+      const fs = deep ? clamp(size * .12, 13, 21) : clamp(size * .09, 16, 30);
+      c.font = `italic 600 ${fs}px Fraunces, Georgia, serif`;
+      const w = c.measureText(p.name).width, n = counts.get(p.id) || 0, box = [x - w / 2 - 6, y - fs * .7, w + 12, fs * (n ? 2.1 : 1.4)];
+      if (used.some(u => box[0] < u[0] + u[2] && u[0] < box[0] + box[2] && box[1] < u[1] + u[3] && u[1] < box[1] + box[3])) continue;
+      used.push(box); c.globalAlpha = a;
+      const light = KINDS[p.kind]?.light;
+      c.strokeStyle = light ? 'rgba(20,22,50,.75)' : 'rgba(255,255,255,.92)'; c.fillStyle = light ? '#fff' : '#0b2a3a';
+      c.lineWidth = 5; c.strokeText(p.name, x, y); c.fillText(p.name, x, y);
+      if (n && size > 90) { c.font = '600 12px Figtree, system-ui, sans-serif'; const t = n === 1 ? '1 picture' : n + ' pictures'; c.lineWidth = 4; c.strokeText(t, x, y + fs * .95); c.fillText(t, x, y + fs * .95); }
+      c.globalAlpha = 1;
+    }
+  }
+
+  // the box with round handles around the selected object
+  function handles(o) {
+    const s = View.s, hw = Math.max(o.w * s / 2 + 12, 34), hh = Math.max(o.h * s / 2 + 12, 34), [cx, cy] = toScreen(o.x, o.y), co = Math.cos(o.r || 0), si = Math.sin(o.r || 0);
+    const P = (x, y) => [cx + x * co - y * si, cy + x * si + y * co];
+    return { box: [P(-hw, -hh), P(hw, -hh), P(hw, hh), P(-hw, hh)], tl: P(-hw, -hh), tr: P(hw, -hh), br: P(hw, hh), bl: P(-hw, hh), n: P(0, -hh), s: P(0, hh), w: P(-hw, 0), e: P(hw, 0), rot: P(0, -hh - 38) };
+  }
+  const HANDLES = ['rot', 'tl', 'tr', 'br', 'bl', 'n', 's', 'w', 'e'];
+  function drawHandles(o) {
+    const h = handles(o); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.strokeStyle = '#ff6a4d'; c.lineWidth = 2; c.beginPath(); h.box.forEach(p => c.lineTo(...p)); c.closePath(); c.stroke();
+    c.beginPath(); c.moveTo(...h.n); c.lineTo(...h.rot); c.stroke();
+    for (const k of HANDLES) {
+      const edge = 'nswe'.includes(k); c.beginPath();
+      if (edge) { c.save(); c.translate(...h[k]); c.rotate((o.r || 0) + (k === 'w' || k === 'e' ? Math.PI / 2 : 0)); c.roundRect(-10, -4.5, 20, 9, 4.5); c.restore(); }
+      else c.arc(...h[k], k === 'rot' ? 11 : 8, 0, TAU);
+      c.fillStyle = k === 'rot' ? '#ff6a4d' : '#fff'; c.fill(); c.strokeStyle = k === 'rot' ? '#fff' : '#ff6a4d'; c.lineWidth = 2; c.stroke();
+    }
+    const [x, y] = h.rot; c.strokeStyle = '#1b0a05'; c.lineWidth = 1.8; c.beginPath(); c.arc(x, y, 5, -.4, 4.4); c.stroke(); c.beginPath(); c.moveTo(x + 1.6, y - 4.6); c.lineTo(x + 5.6, y - 1.6); c.lineTo(x + 6, y - 6); c.stroke();
+  }
+
+  let shown = [], shownPlaces = [], counts = new Map(), onPlace = new Map(), stale = true;
+  const byDepth = objs => (a, b) => chain(objs, a).length - chain(objs, b).length || (a.z || 0) - (b.z || 0) || areaOf(b) - areaOf(a);
+  function draw() {
+    if (!W) return;
+    const objs = S.objs;
+    if (stale) { // recount only when something changed
+      shownPlaces = live('place').filter(isPlaced).sort(byDepth(objs)).map(o => o.id);
+      shown = live('photo').filter(isPlaced).sort((a, b) => (b.back ? 1 : 0) - (a.back ? 1 : 0) || (a.z || 0) - (b.z || 0) || a.up - b.up).map(o => o.id);
+      counts = new Map(); onPlace = new Map(); for (const id of shown) { const o = get(id); if (o.parent && !o.back) { const l = onPlace.get(o.parent) || []; if (l.push(o) <= 60) onPlace.set(o.parent, l); } if (!o.back) for (const p of chain(objs, o)) counts.set(p.id, (counts.get(p.id) || 0) + 1); }
+      stale = false;
+    }
+    drawSea();
+    const pics = shown.map(at).filter(o => o && onScreen(o)), places = shownPlaces.map(at).filter(Boolean);
+    for (const o of pics) if (o.back) drawPhoto(o);
+    for (const p of places) if (onScreen(p)) drawPlace(p, objs);
+    for (const o of pics) if (!o.back) drawPhoto(o);
+    drawLabels(places, objs, counts);
+    if (drawing?.length) { c.setTransform(dpr, 0, 0, dpr, 0, 0); c.beginPath(); drawing.forEach(p => c.lineTo(...toScreen(...p))); c.fillStyle = 'rgba(248,230,178,.55)'; c.fill(); c.strokeStyle = '#ff6a4d'; c.lineWidth = 3; c.lineCap = 'round'; c.stroke(); }
+    if (mode === 'arrange' && sel && at(sel)) drawHandles(at(sel));
+  }
+
+  // ---- moving around ---------------------------------------------------
+  let saveT;
+  function moved() { clearTimeout(saveT); saveT = setTimeout(() => setting.set('view', { x: View.x, y: View.y, s: View.s }), 400); redraw(); cb.move && cb.move(); }
+  function zoomAt(px, py, f) {
+    const s = clamp(View.s * f, S_MIN, S_MAX), [mx, my] = toMap(px, py);
+    View.x = mx - (px - W / 2) / s; View.y = my - (py - H / 2) / s; View.s = s; moved();
+  }
+  function flyTo(t, quick) {
+    cancelAnimationFrame(tween);
+    if (quick || matchMedia('(prefers-reduced-motion: reduce)').matches) { Object.assign(View, t); return moved(); }
+    const f = { ...View }, t0 = performance.now(), zf = Math.log(f.s), zt = Math.log(t.s);
+    const step = now => {
+      let k = clamp((now - t0) / 700, 0, 1); k = k < .5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2;
+      const s = Math.exp(zf + (zt - zf) * k), m = Math.abs(zt - zf) < .01 ? k : (1 / f.s - 1 / s) / (1 / f.s - 1 / t.s); // steady glide while zooming
+      View.s = s; View.x = f.x + (t.x - f.x) * m; View.y = f.y + (t.y - f.y) * m; moved();
+      if (k < 1) tween = requestAnimationFrame(step); else { Object.assign(View, t); moved(); }
+    };
+    tween = requestAnimationFrame(step);
+  }
+  function box(list) {
+    let a = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const o of list) { const co = Math.abs(Math.cos(o.r || 0)), si = Math.abs(Math.sin(o.r || 0)), w = (o.w * co + o.h * si) / 2, h = (o.w * si + o.h * co) / 2; a = [Math.min(a[0], o.x - w), Math.min(a[1], o.y - h), Math.max(a[2], o.x + w), Math.max(a[3], o.y + h)]; }
+    return a;
+  }
+  function show(list, fill = .8, quick) {
+    list = list.filter(o => o && isPlaced(o)); if (!list.length || !W) return;
+    const [x0, y0, x1, y1] = box(list);
+    const top = 66, low = 128, room = Math.max(120, H - top - low); // the search box and the buttons cover the edges
+    const s = clamp(Math.min(W * fill / (x1 - x0), room * Math.min(1, fill * 1.12) / (y1 - y0)), S_MIN, S_MAX);
+    flyTo({ x: (x0 + x1) / 2, y: (y0 + y1) / 2 + (low - top) / 2 / s, s }, quick);
+  }
+  const showAll = quick => { const l = [...live('place'), ...live('photo')].filter(isPlaced); l.length ? show(l, .86, quick) : flyTo({ x: 455, y: 360, s: 1 }, quick); };
+
+  // ---- fingers and mouse -------------------------------------------------
+  function hitPhoto(px, py) {
+    const [x, y] = toMap(px, py), slack = 8 / View.s;
+    for (let i = shown.length - 1; i >= 0; i--) {
+      const o = at(shown[i]); if (!o || (o.back && !(mode === 'arrange' && o.id === sel))) continue;
+      const [lx, ly] = toLocal(o, x, y);
+      if (Math.abs(lx) <= o.w / 2 + slack && Math.abs(ly) <= o.h / 2 + slack) return o;
+    }
+    return null;
+  }
+  const hitPlace = (px, py) => placeAt(S.objs, ...toMap(px, py));
+  function hitHandle(px, py) {
+    if (mode !== 'arrange' || !sel || !at(sel)) return null;
+    const h = handles(at(sel)); let best = null, bd = 24;
+    for (const k of HANDLES) { const d = Math.hypot(h[k][0] - px, h[k][1] - py) + ('nswe'.includes(k) ? 3 : 0); if (d < bd) { bd = d; best = k; } }
+    return best;
+  }
+
+  const fingers = new Map(); let act = null, travel = 0, lastTap = null, trail = [];
+  const spot = e => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+
+  // put the object (and all it carries) in a temporary new position
+  function preview(from, to) {
+    temp.clear(); temp.set(to.id, to);
+    if (to.t === 'place') for (const k of act.inside) { const o = get(k.id); if (o) temp.set(o.id, carry(from, to, o)); }
+    redraw();
+  }
+  function grab(o, kind, p) { act = { kind, from: o, p, inside: o.t === 'place' ? descendants(S.objs, o.id) : [] }; }
+  async function drop() {
+    if (!temp.size) return;
+    const main = act.from.id, list = [...temp.values()].map(o => ({ ...o, up: undefined })), o = list.find(q => q.id === main);
+    const skip = new Set([main, ...act.inside.map(k => k.id)]);
+    let word = null;
+    if (!o.back) {
+      const mapNow = new Map(S.objs); mapNow.set(main, o);
+      let p = placeAt(mapNow, o.x, o.y, skip);
+      if (o.t === 'place') while (p && areaOf(p) < areaOf(o)) p = p.parent && get(p.parent);
+      const pid = p ? p.id : null;
+      if (pid !== (act.from.parent || null)) { o.parent = pid; word = p ? `Now on ${p.name}` : 'Now out at sea'; }
+    }
+    const done = save(list); temp.clear(); redraw(); // the new version is in memory at once
+    if (word) cb.toast && cb.toast(word);
+    await done;
+  }
+
+  canvas.addEventListener('pointerdown', e => {
+    if (e.button > 0) return;
+    cancelAnimationFrame(tween); canvas.focus({ preventScroll: true });
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
+    const p = spot(e); fingers.set(e.pointerId, p);
+    if (fingers.size === 1) {
+      travel = 0; trail = [[...p, e.timeStamp]];
+      const h = hitHandle(...p), ph = mode === 'arrange' && !h && hitPhoto(...p), s = sel && at(sel);
+      if (mode === 'draw') { drawing = [toMap(...p)]; act = { kind: 'draw' }; }
+      else if (h) { grab(s, h, p); }
+      else if (ph) { grab(ph, 'move', p); if (ph.id !== sel) { sel = ph.id; cb.select && cb.select(sel); redraw(); } }
+      else if (mode === 'arrange' && s && s.t === 'place' && inPlace(S.objs, s, ...toMap(...p))) grab(s, 'move', p);
+      else act = { kind: 'pan' };
+    } else if (fingers.size === 2) {
+      const [a, b] = [...fingers.values()], s = sel && at(sel);
+      if (mode === 'draw') drawing = null;
+      // two fingers on the selected picture: turn and resize it. Anywhere else: zoom the map.
+      if (mode === 'arrange' && s && act?.from?.id === s.id) act = { ...act, kind: 'pinch', from: s, base: get(sel), a, b };
+      else { temp.clear(); act = { kind: 'zoom' }; }
+      travel = 99;
+    }
+  });
+
+  canvas.addEventListener('pointermove', e => {
+    if (!fingers.has(e.pointerId)) { if (e.pointerType === 'mouse') hover(...spot(e)); return; }
+    const old = fingers.get(e.pointerId), p = spot(e), before = [...fingers.values()];
+    fingers.set(e.pointerId, p); travel += Math.hypot(p[0] - old[0], p[1] - old[1]);
+    if (!act) return;
+    if (act.kind === 'pan') { View.x -= (p[0] - old[0]) / View.s; View.y -= (p[1] - old[1]) / View.s; trail.push([...p, e.timeStamp]); if (trail.length > 6) trail.shift(); return moved(); }
+    if (act.kind === 'draw') { if (drawing) { const q = toMap(...p), l = drawing[drawing.length - 1]; if (Math.hypot(q[0] - l[0], q[1] - l[1]) * View.s > 4) drawing.push(q); redraw(); } return; }
+    if (act.kind === 'zoom') {
+      if (before.length < 2) return;
+      const [a, b] = before, [a2, b2] = [...fingers.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], n = [(a2[0] + b2[0]) / 2, (a2[1] + b2[1]) / 2];
+      View.x -= (n[0] - m[0]) / View.s; View.y -= (n[1] - m[1]) / View.s;
+      return zoomAt(...n, d ? Math.hypot(a2[0] - b2[0], a2[1] - b2[1]) / d : 1);
+    }
+    if (travel < 5) return;
+    const f = act.from, o = { ...f };
+    if (act.kind === 'pinch') {
+      if (fingers.size < 2) return;
+      const [a, b] = [...fingers.values()], k = Math.hypot(a[0] - b[0], a[1] - b[1]) / (Math.hypot(act.a[0] - act.b[0], act.a[1] - act.b[1]) || 1);
+      const turn = Math.atan2(b[1] - a[1], b[0] - a[0]) - Math.atan2(act.b[1] - act.a[1], act.b[0] - act.a[0]);
+      const m0 = toMap((act.a[0] + act.b[0]) / 2, (act.a[1] + act.b[1]) / 2), m1 = toMap((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), dx = f.x - m0[0], dy = f.y - m0[1];
+      Object.assign(o, { w: f.w * k, h: f.h * k, r: (f.r || 0) + turn, x: m1[0] + (dx * Math.cos(turn) - dy * Math.sin(turn)) * k, y: m1[1] + (dx * Math.sin(turn) + dy * Math.cos(turn)) * k });
+      return preview(act.base, o);
+    }
+    const [mx, my] = toMap(...p), [sx, sy] = toMap(...act.p), min = 6 / View.s;
+    if (act.kind === 'move') { o.x = f.x + mx - sx; o.y = f.y + my - sy; }
+    else if (act.kind === 'rot') {
+      let r = (f.r || 0) + Math.atan2(my - f.y, mx - f.x) - Math.atan2(sy - f.y, sx - f.x);
+      const q = Math.PI / 4, near = Math.round(r / q) * q; o.r = Math.abs(r - near) < .05 ? near : r; // clicks into straight angles
+      o.r = Math.atan2(Math.sin(o.r), Math.cos(o.r));
+    } else {
+      const [ax, ay] = toLocal(f, sx, sy), [bx, by] = toLocal(f, mx, my), dx = bx - ax, dy = by - ay, k = act.kind;
+      if (k.length === 2) { // a corner: bigger or smaller, same proportions, opposite corner stays
+        const gx = k[1] === 'l' ? -1 : 1, gy = k[0] === 't' ? -1 : 1, z = Math.max(((dx * gx) * f.w + (dy * gy) * f.h) / (f.w ** 2 + f.h ** 2) + 1, min / Math.min(f.w, f.h));
+        o.w = f.w * z; o.h = f.h * z; [o.x, o.y] = toWorld(f, gx * (o.w - f.w) / 2, gy * (o.h - f.h) / 2);
+      } else { // a side: stretch
+        const hor = k === 'e' || k === 'w', g = k === 'e' || k === 's' ? 1 : -1, size = hor ? f.w : f.h, n = Math.max(size + (hor ? dx : dy) * g, min), sh = g * (n - size) / 2;
+        if (hor) o.w = n; else o.h = n;
+        [o.x, o.y] = toWorld(f, hor ? sh : 0, hor ? 0 : sh);
+      }
+    }
+    preview(f, o);
+  });
+
+  function lift(e) {
+    if (!fingers.delete(e.pointerId)) return;
+    const a = act;
+    if (fingers.size) { // one finger of two lifted
+      if (a?.kind === 'pinch') { drop(); act = { kind: 'none' }; } else if (a?.kind === 'zoom') act = { kind: 'pan' };
+      return;
+    }
+    if (e.type === 'pointercancel') { temp.clear(); drawing = null; act = null; return redraw(); }
+    if (a?.kind === 'draw') { const d = drawing; drawing = null; act = null; redraw(); return cb.drawn && cb.drawn(d && fromStroke(d)); }
+    if (travel >= 5) {
+      if (temp.size) drop();
+      else if (a?.kind === 'pan') glide(e.timeStamp);
+      act = null; return;
+    }
+    act = null; temp.clear(); tap(...spot(e), e.timeStamp);
+  }
+  canvas.addEventListener('pointerup', lift);
+  canvas.addEventListener('pointercancel', lift);
+
+  function glide(now) { // keep sliding a little after a flick
+    const q = trail.filter(p => now - p[2] < 90); if (q.length < 2) return;
+    const a = q[0], b = q[q.length - 1], dt = Math.max(8, b[2] - a[2]); let vx = (b[0] - a[0]) / dt * 16, vy = (b[1] - a[1]) / dt * 16;
+    if (Math.hypot(vx, vy) < 2 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const step = () => { View.x -= vx / View.s; View.y -= vy / View.s; vx *= .93; vy *= .93; moved(); if (Math.hypot(vx, vy) > .4) tween = requestAnimationFrame(step); };
+    tween = requestAnimationFrame(step);
+  }
+
+  function tap(px, py, t) {
+    if (lastTap && t - lastTap.t < 320 && Math.hypot(lastTap.x - px, lastTap.y - py) < 24 && !lastTap.hit) { lastTap = null; const [x, y] = toMap(px, py), s = clamp(View.s * 2.2, S_MIN, S_MAX); return flyTo({ x: x - (px - W / 2) / s, y: y - (py - H / 2) / s, s }); }
+    const o = hitPhoto(px, py) || hitPlace(px, py);
+    lastTap = { x: px, y: py, t, hit: o?.t === 'photo' };
+    if (mode === 'arrange') { sel = o ? o.id : null; cb.select && cb.select(sel); redraw(); }
+    else cb.tap && cb.tap(o);
+  }
+  function hover(px, py) {
+    const h = hitHandle(px, py);
+    canvas.style.cursor = mode === 'draw' ? 'crosshair' : h ? (h === 'rot' ? 'grab' : 'pointer') : hitPhoto(px, py) ? (mode === 'arrange' ? 'move' : 'pointer') : 'grab';
+  }
+  canvas.addEventListener('wheel', e => { e.preventDefault(); cancelAnimationFrame(tween); const d = e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY; zoomAt(...spot(e), Math.exp(-clamp(d, -240, 240) * (e.ctrlKey ? .01 : .0018))); }, { passive: false });
+  canvas.addEventListener('keydown', e => {
+    const a = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (a) {
+      e.preventDefault();
+      const o = mode === 'arrange' && sel && at(sel), st = (o ? (e.shiftKey ? 20 : 3) : 80) / View.s;
+      if (o) { act = { from: o, inside: o.t === 'place' ? descendants(S.objs, o.id) : [] }; preview(o, { ...o, x: o.x + a[0] * st, y: o.y + a[1] * st }); drop(); act = null; }
+      else { View.x += a[0] * st; View.y += a[1] * st; moved(); }
+    }
+    else if (e.key === '+' || e.key === '=') zoomAt(W / 2, H / 2, 1.4);
+    else if (e.key === '-') zoomAt(W / 2, H / 2, 1 / 1.4);
+    else if (e.key === '0') showAll();
+  });
+
+  let first = true;
+  new ResizeObserver(([e]) => {
+    W = e.contentRect.width; H = e.contentRect.height; if (!W) return;
+    dpr = Math.min(window.devicePixelRatio || 1, 2.5); canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    if (first) { first = false; cb.ready && cb.ready(); }
+    draw();
+  }).observe(canvas);
+  onChange(() => { stale = true; redraw(); });
+
+  return {
+    on: cb, redraw, showAll, show, flyTo, box, zoom: f => zoomAt(W / 2, H / 2, f), center: () => [View.x, View.y], view: View,
+    toScreen, get size() { return [W, H]; },
+    get mode() { return mode; }, get sel() { return sel; },
+    setMode(m) { mode = m; if (m !== 'arrange') sel = null; drawing = null; temp.clear(); canvas.style.cursor = ''; redraw(); },
+    select(id) { sel = id; redraw(); }, setOpen(id) { open = id; redraw(); }
+  };
+})();

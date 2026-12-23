@@ -1,0 +1,597 @@
+// ---------------------------------------------------------------
+// app.js : everything you see around the map. The library, the page
+// of each object, the windows that ask questions, adding pictures.
+// ---------------------------------------------------------------
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const nameOf = o => o.name || 'Untitled';
+const kindOf = p => KINDS[p.kind] || KINDS.meadow;
+const swatch = p => { const k = kindOf(p); return `<span class="sw" style="--k:${k.fill || '#46bfd8'};--k2:${k.edge || '#e8fbff'}"></span>`; };
+const fmtDate = d => { const [y, m, n] = d.split('-').map(Number); return new Date(y, m - 1, n).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); };
+const size = b => b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
+$$('[data-ic]').forEach(e => { e.innerHTML = ic(e.dataset.ic); });
+
+// ---- small helpers for the screen ------------------------------------
+let toastT;
+function toast(msg, { undo } = {}) {
+  const t = $('#toast'); t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button" data-do="undo">Undo</button>' : ''}`;
+  t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, undo ? 6500 : 3200);
+}
+
+// Opens a window with a question. Gives back the filled form, or null if closed.
+function ask(title, body, ok = 'Save', { danger, onopen, bare } = {}) {
+  return new Promise(done => {
+    const d = $('#dlg');
+    d.innerHTML = `<form method="dialog"><h2>${title}</h2>${body}${bare ? '' : `<div class="btns"><button class="btn" value="no" formnovalidate>Cancel</button><button class="btn ${danger ? 'hot' : 'pri'}" value="ok" data-ok>${ok}</button></div>`}</form>`;
+    d.returnValue = '';
+    d.onclose = () => done(d.returnValue && d.returnValue !== 'no' ? Object.assign(new FormData($('form', d)), { choice: d.returnValue }) : null);
+    d.onclick = e => { if (e.target === d) d.close('no'); };
+    // Enter should mean the main button, not Cancel
+    $('form', d).onkeydown = e => { if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); $('[data-ok]', d)?.click(); } };
+    if (d.open) d.close(); d.showModal(); onopen && onopen(d);
+    const f = $('input[type=text],input:not([type])', d); if (f && matchMedia('(pointer:fine)').matches) f.focus();
+  });
+}
+
+// small pictures in lists: the file is fetched from storage when it scrolls into view
+const urls = new Map();
+async function thumbUrl(id) {
+  if (!urls.has(id)) { if (!S.have.has(id)) return null; const p = dbGet('img', id).then(r => r ? URL.createObjectURL(r.thumb) : null); urls.set(id, p); }
+  return urls.get(id);
+}
+const seen = new IntersectionObserver(es => es.forEach(async e => { if (!e.isIntersecting) return; seen.unobserve(e.target); const u = await thumbUrl(e.target.dataset.th); if (u) e.target.src = u; }), { rootMargin: '300px' });
+const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+const thumb = o => `<img class="th" src="${BLANK}" alt="" data-th="${o.id}" style="background:${/^#[0-9a-f]{6}$/.test(o.col || '') ? o.col : 'var(--soft)'}">`;
+const hydrate = root => $$('[data-th]', root).forEach(i => seen.observe(i));
+
+// ---- places in lists ---------------------------------------------------
+const kidsOf = id => live('place').filter(p => (get(p.parent) ? p.parent : null) === (id || null)).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+function placeTree(id = null, d = 0, out = []) { for (const p of kidsOf(id)) { if (out.some(([q]) => q.id === p.id)) continue; out.push([p, d]); placeTree(p.id, d + 1, out); } return out; }
+function countPics() { const n = new Map(); for (const o of live('photo')) for (const p of chain(S.objs, o)) n.set(p.id, (n.get(p.id) || 0) + 1); return n; }
+const placeOptions = (sel, skip = new Set(), top) => top + placeTree().filter(([p]) => !skip.has(p.id)).map(([p, d]) => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${'\u2003'.repeat(d)}${esc(nameOf(p))}</option>`).join('');
+const allTags = () => { const n = new Map(); for (const o of live('photo')) for (const t of o.tags || []) { const k = fold(t), e = n.get(k); e ? e.n++ : n.set(k, { t, n: 1 }); } return [...n.values()].sort((a, b) => b.n - a.n || a.t.localeCompare(b.t)); };
+const tagList = () => `<datalist id="tags">${allTags().map(t => `<option value="${esc(t.t)}">`).join('')}</datalist>`;
+
+// Put pictures into a place (each gets a free spot there) or back in the inbox.
+async function moveTo(ids, dest) {
+  const p = dest && get(dest), now = new Map(S.objs), out = [];
+  const pics = ids.map(get).filter(o => o && o.t === 'photo');
+  if (p) {
+    const n = live('photo').filter(o => o.parent === p.id).length + pics.length, sz = clamp(Math.sqrt(areaOf(p) / n / 1.9), .5, 34);
+    for (const o of pics) { const q = { ...o, parent: p.id, ...freeSpot(now, p, o.ar || 1, sz), z: topZ() }; now.set(o.id, q); out.push(q); }
+  } else for (const o of pics) out.push({ ...o, parent: null, x: null, y: null });
+  await save(out);
+}
+const topZ = () => (setting.z = Math.max(setting.z || 0, ...live('photo').map(o => o.z || 0)) + 1);
+
+// ---- adding pictures ------------------------------------------------------
+const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', avif: 'image/avif', bmp: 'image/bmp' };
+const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/avif': 'avif', 'image/bmp': 'bmp' };
+
+async function shrink(blob, max, q) { // a copy no bigger than max pixels on its long side
+  const img = blob.type === 'image/svg+xml' ? await loadImg(blob) : await createImageBitmap(blob);
+  const iw = img.width || 1000, ih = img.height || 1000, k = Math.min(1, max / Math.max(iw, ih));
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(iw * k)); c.height = Math.max(1, Math.round(ih * k));
+  const x = c.getContext('2d', { willReadFrequently: max < 400 }); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height); img.close && img.close();
+  const out = await new Promise(r => c.toBlob(r, 'image/webp', q));
+  return { blob: out, w: iw, h: ih, canvas: c };
+}
+function averageColour(c) {
+  const t = document.createElement('canvas'); t.width = t.height = 1; const x = t.getContext('2d'); x.drawImage(c, 0, 0, 1, 1);
+  const [r, g, b, a] = x.getImageData(0, 0, 1, 1).data; return a < 40 ? null : '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
+}
+async function fingerprint(blob) { try { return [...new Uint8Array(await crypto.subtle.digest('SHA-1', await blob.arrayBuffer()))].slice(0, 10).map(b => b.toString(16).padStart(2, '0')).join(''); } catch (_) { return null; } }
+
+async function readPicture(file) {
+  const type = file.type || MIME[(file.name || '').split('.').pop().toLowerCase()] || '';
+  const blob = type === file.type ? file : new Blob([file], { type });
+  const small = await shrink(blob, 360, .8), max = setting.get('max', 2048), keep = type === 'image/svg+xml' || type === 'image/gif' || !max;
+  let full = blob;
+  if (!keep) { const s = await shrink(blob, max, .86); if (s.blob.size < blob.size || Math.max(s.w, s.h) > max) full = s.blob; }
+  if (full === blob) full = new Blob([await blob.arrayBuffer()], { type }); // our own copy, not a link to the file
+  return { full, thumb: small.blob, iw: small.w, ih: small.h, ar: small.w / small.h, col: averageColour(small.canvas), ext: EXT[full.type] || 'jpg', bytes: full.size, date: type === 'image/jpeg' ? exifDate(await file.slice(0, 262144).arrayBuffer()) : null };
+}
+
+async function addFiles(files, dest) {
+  files = [...files].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|svg|avif|bmp|heic)$/i.test(f.name || ''));
+  if (!files.length) return toast('No pictures in there');
+  if (dest === undefined) dest = currentPlace();
+  const prev = files.slice(0, 14).map(f => URL.createObjectURL(f));
+  const f = await ask(`Add ${plural(files.length, 'picture')}`, `
+    <div class="pre">${prev.map(u => `<img class="th" src="${u}" alt="">`).join('')}</div>
+    <label class="f">Where<select name="place">${placeOptions(dest, new Set(), '<option value="">Inbox, I will place them later</option>')}</select></label>
+    <label class="f">Tags for all of them<input name="tags" list="tags" placeholder="beach, golden hour" autocomplete="off"></label>${tagList()}`, 'Add');
+  prev.forEach(URL.revokeObjectURL);
+  if (!f) return;
+  const tags = parseTags(f.get('tags')), place = f.get('place') || null, known = new Set(live('photo').map(o => o.hash).filter(Boolean)), made = [];
+  let twice = 0, bad = 0, full = false;
+  for (const [i, file] of files.entries()) {
+    if (files.length > 2) toast(`Adding ${i + 1} of ${files.length}`);
+    try {
+      const hash = await fingerprint(file);
+      if (hash && known.has(hash)) { twice++; continue; }
+      const { full: big, thumb: th, bytes, ...info } = await readPicture(file), id = newId('P', S.objs);
+      await putImage(id, big, th);
+      if (hash) known.add(hash);
+      made.push({ id, t: 'photo', name: (file.name || 'Picture').replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim() || 'Picture', parent: null, x: null, y: null, w: 0, h: 0, r: 0, z: 0, shape: 'round', border: true, fit: 'stretch', tags, props: {}, note: '', added: Date.now() + i, hash, bytes, ...info });
+    } catch (e) { if (e?.name === 'QuotaExceededError') { full = true; break; } console.warn(file.name, e); bad++; }
+  }
+  if (made.length) {
+    if (place) { // work out the spots first, then save once, so Undo takes one step
+      const p = get(place), now = new Map(S.objs), n = live('photo').filter(o => o.parent === place).length + made.length, sz = clamp(Math.sqrt(areaOf(p) / n / 1.9), .5, 34);
+      for (const o of made) { Object.assign(o, { parent: place, z: topZ() }, freeSpot(now, p, o.ar, sz)); now.set(o.id, o); }
+    }
+    await save(made);
+    navigator.storage?.persist?.(); // ask the browser never to clear this to save space
+    if (view === 'map' && place) MapView.show([get(place)], .8);
+  }
+  toast([full ? 'This device is out of space' : '', made.length ? `${plural(made.length, 'picture')} added` : '', twice ? `${twice} already here, skipped` : '', bad ? `${bad} could not be opened` : ''].filter(Boolean).join('. ') || 'Nothing added');
+}
+// the place you are looking at is the likely one to add to
+function currentPlace() {
+  const o = openId && get(openId);
+  if (o?.t === 'place') return o.id;
+  if (view === 'library' && get(folder)?.t === 'place') return folder;
+  return '';
+}
+
+// ---- where we are: #map, #map/P-7K3QX, #library@L-BEACH/P-7K3QX -----------
+let view = 'map', openId = null, folder = 'all';
+const go = (v, id, f) => { const h = '#' + v + (v === 'library' && f && f !== 'all' ? '@' + f : '') + (id ? '/' + id : ''); if (location.hash !== h) location.hash = h; else route(); };
+const openPage = id => go(view === 'data' ? 'map' : view, id, folder);
+function route() {
+  const m = /^#(map|library|data)(?:@([\w-]+))?(?:\/([\w-]+))?/.exec(location.hash) || [0, 'map'];
+  const v = m[1], was = view; view = v; if (v === 'library') folder = m[2] || 'all';
+  openId = m[3] && get(m[3]) ? m[3] : null;
+  document.body.dataset.view = v;
+  for (const n of ['map', 'library', 'data']) $('#v-' + n).hidden = n !== v;
+  $$('.top nav a').forEach(a => a.dataset.v === v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  if (was !== v) picked.clear(), picking = false;
+  MapView.setOpen(openId); panelFor = null; draw();
+}
+addEventListener('hashchange', route);
+function draw() {
+  if (view === 'library') drawLibrary(); if (view === 'data') drawData();
+  drawPanel(); drawDeck();
+  $('#undo').disabled = !S.undo.length;
+}
+
+// ---- the page of one object ----------------------------------------------
+const TYPES = { text: ['Text', 'type'], number: ['Number', 'hash'], date: ['Date', 'calendar'], choice: ['Choice', 'list'], check: ['Yes or no', 'square-check'], rating: ['Rating', 'star'], link: ['Link', 'link'] };
+let panelFor = null, panelStale = false;
+const safeLink = v => /^https?:\/\//i.test(v || '') ? v : v && /^[\w-]+(\.[\w-]+)+/.test(v) ? 'https://' + v : null;
+
+function propRow(p, v) {
+  const id = `f-${p.id}`; let h;
+  switch (p.type) {
+    case 'check': h = `<input type="checkbox" data-prop="${p.id}" ${v ? 'checked' : ''} aria-label="${esc(p.name)}">`; break;
+    case 'rating': h = `<div class="stars">${[1, 2, 3, 4, 5].map(n => `<button type="button" class="${n <= (v || 0) ? 'on' : ''}" data-star="${p.id}" data-n="${n}" aria-label="${n} of 5">${ic('star', 22)}</button>`).join('')}</div>`; break;
+    case 'choice': h = `<select data-prop="${p.id}" aria-label="${esc(p.name)}"><option value=""></option>${[...new Set([...(p.options || []), ...(v ? [v] : [])])].map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}<option value="+new">Add a choice…</option></select>`; break;
+    case 'link': { const u = safeLink(v); h = `<input type="url" data-prop="${p.id}" value="${esc(v || '')}" placeholder="https://" aria-label="${esc(p.name)}" style="flex:1">${u ? `<a class="ib" href="${esc(u)}" target="_blank" rel="noopener noreferrer" aria-label="Open link">${ic('link')}</a>` : ''}`; break; }
+    default: h = `<input type="${p.type === 'number' ? 'number' : p.type === 'date' ? 'date' : 'text'}" ${p.type === 'number' ? 'step="any"' : ''} data-prop="${p.id}" value="${esc(v ?? '')}" aria-label="${esc(p.name)}">`;
+  }
+  return `<div class="pr"><button type="button" class="k" data-editprop="${p.id}" title="Rename or delete this property">${ic((TYPES[p.type] || TYPES.text)[1], 17)}<span>${esc(p.name)}</span></button><div class="v">${h}</div></div>`;
+}
+const fixed = (icon, name, html) => `<div class="pr"><div class="k">${ic(icon, 17)}<span>${name}</span></div><div class="v">${html}</div></div>`;
+
+function drawPanel() {
+  const el = $('#panel'), o = openId && get(openId);
+  if (!o) { el.hidden = true; panelFor = null; return; }
+  // never redraw a field somebody is typing in
+  if (panelFor === o.id && el.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea')) { panelStale = true; return; }
+  panelStale = false;
+  const top = panelFor === o.id ? el.scrollTop : 0, photo = o.t === 'photo', ups = chain(S.objs, o);
+  const defs = propsOf(o.t).map(p => propRow(p, (o.props || {})[p.id])).join('');
+  const crumbs = ups.length ? ups.map(p => `<button type="button" data-go="${p.id}">${esc(nameOf(p))}</button>`).join('<span aria-hidden="true">›</span>') : photo ? (isPlaced(o) ? 'At sea, not on a place' : 'In the inbox, not on the map yet') : '';
+  const inside = photo ? live('photo').filter(q => q.id !== o.id && o.parent && q.parent === o.parent) : live('photo').filter(q => chain(S.objs, q).some(p => p.id === o.id));
+  const skip = photo ? new Set() : new Set([o.id, ...descendants(S.objs, o.id).map(k => k.id)]);
+  el.innerHTML = `
+  <div class="phead">
+    <button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button>
+    <button type="button" class="oid" data-copy="${o.id}" title="Copy this ID">${o.id} ${ic('copy', 15)}</button>
+    ${isPlaced(o) ? `<button type="button" class="btn sm" data-do="locate">${ic('map-pin', 17)}Show on map</button>` : ''}
+    <button type="button" class="ib" data-do="delete" aria-label="Delete">${ic('trash-2')}</button>
+  </div>
+  <div class="pbody">
+    ${photo ? `<button type="button" class="big" data-do="light" aria-label="Full size"><img alt="" id="bigimg" ${S.have.has(o.id) ? '' : 'hidden'}>${S.have.has(o.id) ? '' : '<div class="wait">This picture is still on its way from your other device.</div>'}</button>`
+      : `<div class="ground" style="--k:${kindOf(o).fill || '#46bfd8'};--k2:${kindOf(o).edge || '#e8fbff'}"></div>`}
+    <div><textarea class="title" data-f="name" rows="1" aria-label="Name">${esc(o.name)}</textarea><nav class="crumbs" aria-label="Where it is">${crumbs}</nav></div>
+    <div class="props">
+      ${fixed('map-pin', photo ? 'Place' : 'Inside', `<select data-f="parent" aria-label="Place">${placeOptions(o.parent, skip, photo ? `<option value="" ${!o.parent ? 'selected' : ''}>${isPlaced(o) ? 'At sea' : 'Inbox'}</option>${isPlaced(o) ? '<option value="inbox">Inbox (take off the map)</option>' : ''}` : '<option value="">Nothing, it stands alone</option>')}</select>`)}
+      ${photo ? fixed('tag', 'Tags', `<div class="chips">${(o.tags || []).map((t, i) => `<span class="chip">${esc(t)}<button type="button" data-untag="${i}" aria-label="Remove ${esc(t)}">${ic('x', 15)}</button></span>`).join('')}</div><input data-addtag list="tags" placeholder="Add a tag" aria-label="Add a tag" autocomplete="off">${tagList()}`) : ''}
+      ${photo ? fixed('calendar', 'Date', `<input type="date" data-f="date" value="${esc(o.date || '')}" aria-label="Date">`) : ''}
+      ${defs}
+      <div><button type="button" class="btn sm" data-do="newprop">${ic('plus', 17)}Add a property</button></div>
+    </div>
+    <div class="sec"><h3>Note</h3><textarea data-f="note" aria-label="Note">${esc(o.note || '')}</textarea></div>
+    ${photo ? `<div class="sec"><h3>Look on the map</h3>
+      <div class="shapes">${shapeButtons(o.shape || 'round')}</div>
+      <div class="checks">
+        <label><input type="checkbox" data-c="border" ${o.border !== false ? 'checked' : ''}>White edge</label>
+        <label><input type="checkbox" data-c="crop" ${o.fit === 'crop' ? 'checked' : ''}>When stretched, crop instead of distorting</label>
+        <label><input type="checkbox" data-c="back" ${o.back ? 'checked' : ''}>Use as background, under the places</label>
+      </div>
+      ${isPlaced(o) ? `<div class="acts" style="margin-top:6px"><button type="button" class="btn sm" data-do="arrangeit">${ic('move', 17)}Move, turn, stretch</button><button type="button" class="btn sm" data-do="straight">Straighten and reset proportions</button></div>` : ''}</div>`
+      : `<div class="sec"><h3>Ground</h3><div class="kinds">${Object.entries(KINDS).map(([k, v]) => `<button type="button" data-kind="${k}" aria-pressed="${(o.kind || 'meadow') === k}">${swatch({ kind: k })}${v.label}</button>`).join('')}</div></div>
+      <div class="acts"><button type="button" class="btn sm pri" data-do="add">${ic('image-plus', 17)}Add pictures here</button><button type="button" class="btn sm" data-do="arrangeit">${ic('move', 17)}Move, turn, stretch</button></div>`}
+    ${inside.length ? `<div class="sec"><h3>${photo ? 'Also on ' + esc(nameOf(get(o.parent))) : plural(inside.length, 'picture') + ' here'}</h3><div class="minis">${inside.slice(0, 12).map(q => `<button type="button" data-go="${q.id}" aria-label="${esc(nameOf(q))}">${thumb(q)}</button>`).join('')}</div>
+      <button type="button" class="btn sm" style="margin-top:8px" data-folder="${photo ? o.parent : o.id}">${ic('folder', 17)}Open as a folder</button></div>` : ''}
+    <p class="hint">Added ${new Date(o.added > 1 ? o.added : Date.now()).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}${photo && o.iw ? `. ${o.iw} × ${o.ih} px${o.bytes ? ', ' + size(o.bytes) : ''}` : ''}</p>
+  </div>`;
+  el.hidden = false; hydrate(el); drawShapeIcons(el); fitTitle();
+  if (photo && S.have.has(o.id)) showBig(o.id);
+  panelFor = o.id; el.scrollTop = top;
+}
+const fitTitle = () => { const t = $('.title'); if (t && !CSS.supports('field-sizing', 'content')) { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; } };
+let bigFor = null, bigUrl = null;
+async function showBig(id) {
+  if (bigFor !== id) { const row = await dbGet('img', id); if (openId !== id || !row) return; if (bigUrl) URL.revokeObjectURL(bigUrl); bigUrl = URL.createObjectURL(row.full); bigFor = id; }
+  const i = $('#bigimg'); if (i) i.src = bigUrl;
+}
+const shapeButtons = now => Object.entries(SHAPES).map(([k, n]) => `<button type="button" data-shape="${k}" aria-pressed="${now === k}" aria-label="${n}" title="${n}"><canvas width="60" height="60" style="width:30px;height:30px" data-draw="${k}"></canvas></button>`).join('');
+function drawShapeIcons(root) {
+  $$('canvas[data-draw]', root).forEach(cv => { const c = cv.getContext('2d'), k = cv.dataset.draw; c.setTransform(1, 0, 0, 1, 30, 30); c.fillStyle = getComputedStyle(cv).color; if (k === 'polaroid') { c.fillRect(-22, -26, 44, 52); c.clearRect(-17, -21, 34, 32); } else { shapePath(c, k, 50, k === 'rect' || k === 'round' || k === 'wave' || k === 'cloud' ? 38 : 48); c.fill(); } });
+}
+
+const panel = $('#panel');
+panel.addEventListener('focusout', () => setTimeout(() => { if (panelStale && !(panel.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea'))) drawPanel(); }, 30));
+panel.addEventListener('input', e => { if (e.target.matches('.title')) fitTitle(); });
+panel.addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  if (e.target.matches('.title')) { e.preventDefault(); e.target.blur(); }
+  if (e.target.matches('[data-addtag]')) { e.preventDefault(); e.target.dispatchEvent(new Event('change', { bubbles: true })); }
+});
+panel.addEventListener('change', async e => {
+  const o = get(openId), t = e.target; if (!o) return;
+  if (t.dataset.f === 'parent') return setParent(o, t.value);
+  if (t.dataset.f) { const v = t.dataset.f === 'name' ? t.value.replace(/\s+/g, ' ').trim() : t.value; if (v !== (o[t.dataset.f] || '')) await patch(o.id, { [t.dataset.f]: v }); return; }
+  if ('addtag' in t.dataset) { const now = parseTags([...(o.tags || []), t.value].join(',')); t.value = ''; if (now.length !== (o.tags || []).length) { panelFor = null; await patch(o.id, { tags: now }); $('[data-addtag]', panel)?.focus(); } return; }
+  if (t.dataset.c) return patch(o.id, t.dataset.c === 'crop' ? { fit: t.checked ? 'crop' : 'stretch' } : { [t.dataset.c]: t.checked });
+  if (t.dataset.prop) {
+    const p = get(t.dataset.prop); let v = p.type === 'check' ? t.checked : p.type === 'number' ? (t.value === '' ? '' : +t.value) : t.value.trim();
+    if (v === '+new') {
+      const f = await ask('Add a choice', `<label class="f">${esc(p.name)}<input type="text" name="v" required autocomplete="off"></label>`, 'Add'); v = f?.get('v').trim();
+      if (!v) return drawPanel();
+      if (!(p.options || []).includes(v)) await patch(p.id, { options: [...(p.options || []), v] }, { undo: false });
+    }
+    await setProp([o.id], p.id, v);
+  }
+});
+const setProp = (ids, pid, v) => save(ids.map(get).filter(Boolean).map(o => { const props = { ...(o.props || {}) }; if (v === '' || v == null || v === false) delete props[pid]; else props[pid] = v; return { ...o, props }; }));
+
+async function setParent(o, v) {
+  if (o.t === 'photo') {
+    if (v === 'inbox') await moveTo([o.id], null);
+    else if (v) { await moveTo([o.id], v); toast(`Now on ${nameOf(get(v))}`, { undo: true }); }
+    return;
+  }
+  const p = v && get(v);
+  if (!p) return patch(o.id, { parent: null });
+  // a place moves into its new parent, made smaller if it would not fit
+  const k = Math.min(1, Math.sqrt(areaOf(p) * .3 / areaOf(o))), to = { ...o, parent: p.id, x: p.x, y: p.y, w: o.w * k, h: o.h * k };
+  await save([to, ...descendants(S.objs, o.id).map(q => carry(o, to, q))]);
+  toast(`Moved into ${nameOf(p)}`, { undo: true });
+}
+
+async function newProp(on) {
+  const ideas = [['Mood', 'choice'], ['Source', 'link'], ['Rating', 'rating'], ['Location', 'text'], ['Favourite', 'check'], ['Season', 'choice']].filter(([n]) => !propsOf(on).some(p => fold(p.name) === fold(n)));
+  const f = await ask('Add a property', `
+    <p class="hint">Every ${on === 'photo' ? 'picture' : 'place'} gets this property. Fill it in where you want.</p>
+    <label class="f">Name<input type="text" name="name" required maxlength="40" autocomplete="off"></label>
+    <div class="chips">${ideas.map(([n, t]) => `<button type="button" class="tagb" data-idea="${n}|${t}">${n}</button>`).join('')}</div>
+    <label class="f">What goes in it<select name="type">${Object.entries(TYPES).map(([k, [n]]) => `<option value="${k}">${n}</option>`).join('')}</select></label>
+    <label class="f" id="optl" hidden>Choices, separated by commas<input name="options" placeholder="calm, happy, dreamy" autocomplete="off"></label>`, 'Add', {
+    onopen(d) {
+      const t = $('[name=type]', d), sync = () => { $('#optl', d).hidden = t.value !== 'choice'; }; t.onchange = sync;
+      $$('[data-idea]', d).forEach(b => b.onclick = () => { const [n, k] = b.dataset.idea.split('|'); $('[name=name]', d).value = n; t.value = k; sync(); });
+    }
+  });
+  const name = f?.get('name').trim(); if (!name) return null;
+  const id = newId('F', S.objs);
+  panelFor = null; await save([{ id, t: 'prop', on, name, type: f.get('type'), options: f.get('type') === 'choice' ? parseTags(f.get('options')) : [], added: Date.now() }]);
+  return id;
+}
+async function editProp(id) {
+  const p = get(id), used = live(p.on).filter(o => (o.props || {})[id] != null).length;
+  const f = await ask('Change this property', `<label class="f">Name<input type="text" name="name" required value="${esc(p.name)}" maxlength="40" autocomplete="off"></label>
+    ${p.type === 'choice' ? `<label class="f">Choices, separated by commas<input name="options" value="${esc((p.options || []).join(', '))}" autocomplete="off"></label>` : ''}
+    <p class="hint">Type: ${(TYPES[p.type] || TYPES.text)[0]}. Filled in on ${plural(used, p.on === 'photo' ? 'picture' : 'place')}.</p>
+    <div class="acts"><button class="btn sm warn" value="del" formnovalidate>${ic('trash-2', 17)}Delete this property everywhere</button></div>`);
+  if (!f) return;
+  if (f.choice === 'del') { await removeObjects([id]); return toast(`${p.name} deleted`, { undo: true }); }
+  await patch(id, { name: f.get('name').trim() || p.name, ...(p.type === 'choice' ? { options: parseTags(f.get('options')) } : {}) });
+}
+
+async function deleteOpen() {
+  const o = get(openId); if (!o) return;
+  go(view, null, folder); await removeObjects([o.id]);
+  toast(`${nameOf(o)} deleted${o.t === 'place' ? '. Its pictures stay' : ''}`, { undo: true });
+}
+
+function lightbox() {
+  const d = $('#light'); if (!bigUrl || bigFor !== openId) return; const o = get(openId);
+  d.innerHTML = `<img src="${bigUrl}" alt="${esc(nameOf(o))}"><div class="tb"><a class="ib" href="${bigUrl}" download="${slug(nameOf(o))}.${o.ext || 'jpg'}" aria-label="Save this picture">${ic('download')}</a><button type="button" class="ib" aria-label="Close" data-x>${ic('x')}</button></div>`;
+  d.onclick = e => { if (!e.target.closest('a')) d.close(); }; d.showModal();
+}
+
+// ---- the library ------------------------------------------------------------
+let look = setting.get('look', 'grid'), sort = setting.get('sort', 'new'), text = '', onTags = [], filt = null, limit = 180, picking = false;
+const picked = new Set();
+function libraryList() {
+  let l = live('photo');
+  if (folder === 'inbox') l = l.filter(o => !isPlaced(o)); else if (folder === 'sea') l = l.filter(o => isPlaced(o) && !get(o.parent)); else if (folder !== 'all') l = l.filter(o => chain(S.objs, o).some(p => p.id === folder));
+  const props = propsOf('photo'), words = fold(text).split(/\s+/).filter(Boolean);
+  l = l.filter(o => matches(S.objs, props, o, words) && onTags.every(t => (o.tags || []).some(x => fold(x) === t)));
+  if (filt) l = l.filter(o => { const v = (o.props || {})[filt.p]; return filt.v === '?' ? v == null : filt.v === '*' ? v != null : String(v) === filt.v; });
+  const by = { new: (a, b) => b.added - a.added, old: (a, b) => a.added - b.added, name: (a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }), date: (a, b) => (b.date || '').localeCompare(a.date || '') };
+  return l.sort(by[sort] || by.new);
+}
+function drawLibrary() {
+  const el = $('#v-library'), f = get(folder), n = countPics(), pics = live('photo');
+  if (!['all', 'inbox', 'sea'].includes(folder) && !f) folder = 'all';
+  const inbox = pics.filter(o => !isPlaced(o)).length, sea = pics.filter(o => isPlaced(o) && !get(o.parent)).length;
+  const title = f ? nameOf(f) : { all: 'All pictures', inbox: 'Inbox', sea: 'At sea' }[folder], list = libraryList(), subs = f ? kidsOf(f.id) : folder === 'all' ? kidsOf(null) : [];
+  const old = $('.lib', el), top = old && el.dataset.f === folder ? old.scrollTop : 0, hadFocus = document.activeElement?.id === 'lq' && [document.activeElement.selectionStart];
+  const sideBtn = (id, icon, name, c, d = 0) => `<button type="button" data-folder="${id}" style="--d:${d}" ${folder === id ? 'aria-current="true"' : ''}>${icon}<span>${name}</span><small>${c || ''}</small></button>`;
+  const tags = allTags(), props = propsOf('photo');
+  const fopts = props.map(p => { const vals = [...new Set(pics.map(o => (o.props || {})[p.id]).filter(v => v != null).map(String))].sort().slice(0, 40), cur = v => filt?.p === p.id && filt.v === v ? 'selected' : ''; return `<optgroup label="${esc(p.name)}">${p.type === 'check' ? '' : vals.map(v => `<option value="${p.id}|${esc(v)}" ${cur(v)}>${esc(p.type === 'rating' ? '★'.repeat(+v) : v)}</option>`).join('')}<option value="${p.id}|*" ${cur('*')}>${esc(p.name)}: ${p.type === 'check' ? 'yes' : 'filled in'}</option><option value="${p.id}|?" ${cur('?')}>${esc(p.name)}: ${p.type === 'check' ? 'no' : 'empty'}</option></optgroup>`; }).join('');
+  const shown = list.slice(0, limit), mark = o => picking ? `aria-pressed="${picked.has(o.id)}"` : openId === o.id ? 'aria-current="true"' : '';
+  const where = o => { const p = get(o.parent); return p ? nameOf(p) : isPlaced(o) ? 'At sea' : 'Inbox'; };
+  el.innerHTML = `
+  <nav class="side" aria-label="Folders">${sideBtn('all', ic('images'), 'All pictures', pics.length)}${sideBtn('inbox', ic('inbox'), 'Inbox', inbox)}<hr>
+    ${placeTree().map(([p, d]) => sideBtn(p.id, swatch(p), esc(nameOf(p)), n.get(p.id), d)).join('')}${sea ? '<hr>' + sideBtn('sea', ic('map-pin'), 'At sea', sea) : ''}</nav>
+  <div class="lib">
+    ${f || folder !== 'all' ? `<nav class="crumbs"><button type="button" data-folder="all">Library</button>${f ? chain(S.objs, f).map(p => `<span>›</span><button type="button" data-folder="${p.id}">${esc(nameOf(p))}</button>`).join('') : ''}</nav>` : ''}
+    <div class="head"><h2>${esc(title)}</h2><span class="hint">${plural(list.length, 'picture')}</span>
+      ${f ? `<button type="button" class="btn sm" data-go="${f.id}">Open its page</button>` : ''}
+      <button type="button" class="btn sm" data-do="pick" aria-pressed="${picking}">${picking ? 'Done' : 'Select'}</button></div>
+    ${subs.length || (folder === 'all' && inbox) ? `<div class="folders">${folder === 'all' && inbox ? `<button type="button" data-folder="inbox"><span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic('inbox')}</span><span><b>Inbox</b><small>${plural(inbox, 'picture')}</small></span></button>` : ''}${subs.map(p => `<button type="button" data-folder="${p.id}">${swatch(p)}<span><b>${esc(nameOf(p))}</b><small>${plural(n.get(p.id) || 0, 'picture')}</small></span></button>`).join('')}</div>` : ''}
+    <div class="tools"><input type="search" id="lq" placeholder="Search names, tags, notes, properties" aria-label="Search" value="${esc(text)}">
+      <div class="seg" role="group" aria-label="Layout"><button type="button" data-look="grid" aria-pressed="${look === 'grid'}">${ic('layout-grid', 17)}Grid</button><button type="button" data-look="table" aria-pressed="${look === 'table'}">${ic('table-2', 17)}Table</button></div>
+      <select id="lsort" aria-label="Sort">${Object.entries({ new: 'Newest first', old: 'Oldest first', name: 'By name', date: 'By date taken' }).map(([k, v]) => `<option value="${k}" ${sort === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      ${props.length ? `<select id="lfilt" aria-label="Filter by property"><option value="">Any property</option>${fopts}</select>` : ''}</div>
+    ${tags.length ? `<div class="tagrow">${tags.slice(0, 40).map(({ t, n }) => `<button type="button" class="tagb" data-tag="${esc(fold(t))}" aria-pressed="${onTags.includes(fold(t))}">${esc(t)}<small>${n}</small></button>`).join('')}</div>` : ''}
+    ${!list.length ? `<div class="empty">${pics.length ? '<p>Nothing matches here.</p>' : '<p>No pictures yet. Add some from your device, or drop them anywhere in this window.</p>'}${pics.length ? '' : `<button type="button" class="btn hot" data-do="add">${ic('image-plus')}Add pictures</button>`}</div>`
+      : look === 'grid' ? `<div class="grid">${shown.map(o => `<button type="button" class="card" data-pic="${o.id}" ${mark(o)}>${thumb(o)}${picking ? `<span class="tick">${ic('check', 17)}</span>` : ''}<b>${esc(nameOf(o))}</b><small>${esc((o.tags || []).join(', ') || where(o))}</small></button>`).join('')}</div>`
+      : `<div class="tw"><table><thead><tr><th></th><th>Name</th><th>ID</th><th>Place</th><th>Tags</th><th>Date</th>${props.map(p => `<th>${esc(p.name)}</th>`).join('')}</tr></thead><tbody>${shown.map(o => `<tr data-pic="${o.id}" tabindex="0" ${picking ? `aria-selected="${picked.has(o.id)}"` : mark(o)}><td>${thumb(o)}</td><td><b>${esc(nameOf(o))}</b></td><td>${o.id}</td><td>${esc(where(o))}</td><td>${esc((o.tags || []).join(', '))}</td><td>${o.date ? fmtDate(o.date) : ''}</td>${props.map(p => `<td>${esc(showValue(p, (o.props || {})[p.id]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`}
+    ${list.length > limit ? `<div class="empty"><button type="button" class="btn" data-do="more">Show more</button></div>` : ''}
+  </div>
+  ${picking ? `<div class="bulk"><b>${picked.size} selected</b><button type="button" class="btn sm" data-bulk="all">All</button>${picked.size ? `<button type="button" class="btn sm" data-bulk="tag">${ic('tag', 17)}Tag</button><button type="button" class="btn sm" data-bulk="move">${ic('map-pin', 17)}Place</button><button type="button" class="btn sm" data-bulk="prop">${ic('sliders-horizontal', 17)}Property</button><button type="button" class="btn sm warn" data-bulk="del">${ic('trash-2', 17)}Delete</button>` : ''}</div>` : ''}`;
+  el.dataset.f = folder; $('.lib', el).scrollTop = top; hydrate(el);
+  if (hadFocus) { const q = $('#lq'); q.focus(); q.setSelectionRange(...hadFocus, ...hadFocus); }
+}
+const lib = $('#v-library');
+lib.addEventListener('input', e => { if (e.target.id === 'lq') { text = e.target.value; limit = 180; drawLibrary(); } });
+lib.addEventListener('change', e => {
+  if (e.target.id === 'lsort') setting.set('sort', sort = e.target.value);
+  else if (e.target.id === 'lfilt') { const i = e.target.value.indexOf('|'); filt = i < 0 ? null : { p: e.target.value.slice(0, i), v: e.target.value.slice(i + 1) }; } else return;
+  drawLibrary();
+});
+lib.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('tr')) e.target.click(); });
+lib.addEventListener('click', async e => {
+  const b = e.target.closest('[data-pic],[data-look],[data-tag],[data-bulk]'); if (!b) return;
+  if (b.dataset.pic) { if (!picking) return openPage(b.dataset.pic); picked.has(b.dataset.pic) ? picked.delete(b.dataset.pic) : picked.add(b.dataset.pic); return drawLibrary(); }
+  if (b.dataset.look) { setting.set('look', look = b.dataset.look); return drawLibrary(); }
+  if (b.dataset.tag) { const t = b.dataset.tag; onTags = onTags.includes(t) ? onTags.filter(x => x !== t) : [...onTags, t]; limit = 180; return drawLibrary(); }
+  const ids = [...picked].filter(get), what = b.dataset.bulk, n = plural(ids.length, 'picture');
+  if (what === 'all') { const l = libraryList(), every = l.every(o => picked.has(o.id)); l.forEach(o => every ? picked.delete(o.id) : picked.add(o.id)); return drawLibrary(); }
+  if (what === 'tag') { const f = await ask(`Tag ${n}`, `<label class="f">Tags to add<input type="text" name="v" list="tags" autocomplete="off"></label>${tagList()}`, 'Add tags'), t = parseTags(f?.get('v')); if (!t.length) return; await save(ids.map(get).map(o => ({ ...o, tags: parseTags([...(o.tags || []), ...t].join(',')) }))); toast(`${n} tagged`, { undo: true }); }
+  if (what === 'move') { const f = await ask(`Place ${n}`, `<label class="f">Where<select name="v">${placeOptions('', new Set(), '<option value="">Inbox</option>')}</select></label>`, 'Place them'); if (!f) return; await moveTo(ids, f.get('v') || null); toast(`${n} moved`, { undo: true }); }
+  if (what === 'del') { await removeObjects(ids); picked.clear(); toast(`${n} deleted`, { undo: true }); }
+  if (what === 'prop') {
+    let ps = propsOf('photo'); if (!ps.length) { if (!await newProp('photo')) return; ps = propsOf('photo'); }
+    const a = await ask(`Set a property on ${n}`, `<label class="f">Property<select name="p">${ps.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>`, 'Next'); if (!a) return;
+    const p = get(a.get('p')), field = { check: '<select name="v"><option value="1">Yes</option><option value="">No</option></select>', rating: `<select name="v"><option value="">None</option>${[1, 2, 3, 4, 5].map(i => `<option value="${i}">${'★'.repeat(i)}</option>`).join('')}</select>`, choice: `<input type="text" name="v" list="ch" autocomplete="off"><datalist id="ch">${(p.options || []).map(o => `<option value="${esc(o)}">`).join('')}</datalist>`, number: '<input type="number" step="any" name="v">', date: '<input type="date" name="v">' }[p.type] || '<input type="text" name="v" autocomplete="off">';
+    const f = await ask(`Set a property on ${n}`, `<label class="f">${esc(p.name)}${field}</label>`, 'Set it'); if (!f) return;
+    let v = f.get('v').trim(); if (p.type === 'choice' && v && !(p.options || []).includes(v)) await patch(p.id, { options: [...(p.options || []), v] }, { undo: false });
+    if (p.type === 'check') v = !!v; else if (v !== '' && (p.type === 'number' || p.type === 'rating')) v = +v;
+    await setProp(ids, p.id, v); toast(`${p.name} set on ${n}`, { undo: true });
+  }
+});
+
+// ---- around the map: tray, selection bar, search --------------------------------
+let trayOpen = false, shapesOpen = false;
+function drawDeck() {
+  const m = MapView.mode, o = MapView.sel && get(MapView.sel), box = live('photo').filter(q => !isPlaced(q)), bar = $('#selbar'), tray = $('#tray');
+  $$('.modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m));
+  bar.hidden = m === 'explore';
+  if (m === 'draw') bar.innerHTML = '<p>Draw the outline of a place with one finger. Two fingers zoom.</p>';
+  else if (m === 'arrange' && !o) bar.innerHTML = '<p>Tap a picture or a place to move, turn or stretch it.</p>';
+  else if (o) bar.innerHTML = shapesOpen && o.t === 'photo' ? `<div class="shapes" style="padding:4px">${shapeButtons(o.shape || 'round')}</div><button type="button" class="ib" data-do="shapes" aria-label="Close shapes">${ic('x')}</button>`
+    : `<span class="ttl">${esc(nameOf(o))}</span><button type="button" class="btn sm pri" data-go="${o.id}">Open</button>${o.t === 'photo' ? `<button type="button" class="ib" data-do="shapes" aria-label="Change shape" title="Change shape">${ic('shapes')}</button>` : ''}<button type="button" class="ib" data-do="front" aria-label="Bring to front" title="Bring to front">${ic('bring-to-front')}</button><button type="button" class="ib" data-do="behind" aria-label="Send to back" title="Send to back">${ic('send-to-back')}</button><button type="button" class="ib" data-do="delsel" aria-label="Delete" title="Delete">${ic('trash-2')}</button>`;
+  drawShapeIcons(bar);
+  tray.hidden = !box.length || m === 'draw' || (m === 'arrange' && !!o);
+  if (!tray.hidden) {
+    tray.innerHTML = `<div class="hd">${ic('inbox')}<span>${plural(box.length, 'picture')} to place</span>${trayOpen ? `<button type="button" class="btn sm" data-do="placeall">Place all here</button>` : ''}<button type="button" class="btn sm" data-do="tray">${trayOpen ? 'Hide' : 'Show'}</button></div>${trayOpen ? `<div class="row">${box.slice(0, 60).map(q => `<button type="button" data-drop="${q.id}" aria-label="Place ${esc(nameOf(q))}">${thumb(q)}</button>`).join('')}</div>` : ''}`;
+    hydrate(tray);
+  }
+  document.body.classList.toggle('has-sel', !bar.hidden || (!tray.hidden && !trayOpen)); document.body.classList.toggle('has-tray', !tray.hidden && trayOpen);
+}
+// place from the tray: onto whatever is in the middle of the screen
+async function placeHere(ids) {
+  const [x, y] = MapView.center(), p = placeAt(S.objs, x, y);
+  if (p) { await moveTo(ids, p.id); toast(`Placed on ${nameOf(p)}`, { undo: true }); }
+  else { const s = 90 / MapView.view.s; await save(ids.map((id, i) => { const o = get(id), a = o.ar || 1, w = a >= 1 ? s : s * a, c = Math.ceil(Math.sqrt(ids.length)); return { ...o, parent: null, x: x + (i % c - (c - 1) / 2) * s * 1.15, y: y + (Math.floor(i / c) - (c - 1) / 2) * s * 1.15, w, h: w / a, r: 0, z: topZ() }; })); toast('Placed at sea', { undo: true }); }
+  if (ids.length === 1) { const o = get(ids[0]); if (Math.max(o.w, o.h) * MapView.view.s < 40) MapView.show([o], .3); }
+}
+Object.assign(MapView.on, {
+  tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); if (o) openPage(o.id); else if (openId) go('map'); },
+  select: () => { shapesOpen = false; drawDeck(); },
+  toast: m => toast(m, { undo: true }),
+  ready: () => { if (!setting.get('view')) MapView.showAll(true); },
+  async drawn(s) {
+    if (!s) return toast('Draw a closed loop, like a small island');
+    const now = placeAt(S.objs, s.x, s.y); let up = now; while (up && areaOf(up) < polyArea(smooth(s.pts)) * s.w * s.h) up = get(up.parent);
+    const f = await ask('New place', `<label class="f">Name<input type="text" name="name" required placeholder="${up ? 'Hidden cove' : 'Winter island'}" autocomplete="off"></label>
+      <div class="kinds">${Object.entries(KINDS).map(([k, v]) => `<label><input type="radio" name="kind" value="${k}" ${k === (up ? 'sand' : 'meadow') ? 'checked' : ''}>${swatch({ kind: k })}${v.label}</label>`).join('')}</div>
+      <p class="hint">${up ? 'It will be inside ' + esc(nameOf(up)) + '.' : 'It will stand alone in the sea.'}</p>`, 'Create');
+    if (!f) return;
+    const id = newId('L', S.objs), p = { id, t: 'place', name: f.get('name').trim() || 'New place', kind: f.get('kind'), parent: up ? up.id : null, ...s, z: Math.max(0, ...live('place').map(q => q.z || 0)) + 1, tags: [], props: {}, note: '', added: Date.now() };
+    // pictures already lying on this ground now belong to it
+    const after = new Map(S.objs).set(id, p), adopt = live('photo').filter(o => isPlaced(o) && !o.back && inOutline(p, o.x, o.y) && placeAt(after, o.x, o.y)?.id === id).map(o => ({ ...o, parent: id }));
+    await save([p, ...adopt]); MapView.setMode('explore'); drawDeck(); openPage(id); toast(`${p.name} created`, { undo: true });
+  }
+});
+const q = $('#q'), hits = $('#hits');
+function search() {
+  const words = fold(q.value).split(/\s+/).filter(Boolean); if (!words.length) { hits.hidden = true; return; }
+  const props = propsOf('photo'), score = o => fold(o.name).startsWith(words[0]) ? 0 : 1;
+  const l = [...live('place').filter(o => matches(S.objs, propsOf('place'), { ...o, parent: null }, words)), ...live('photo').filter(o => matches(S.objs, props, o, words))].sort((a, b) => score(a) - score(b)).slice(0, 8);
+  hits.innerHTML = l.length ? l.map(o => `<li><button type="button" class="hit" data-find="${o.id}">${o.t === 'photo' ? thumb(o) : swatch(o)}<span><b>${esc(nameOf(o))}</b><small>${o.t === 'place' ? 'Place' : isPlaced(o) ? esc(chain(S.objs, o).map(nameOf).join(' › ') || 'At sea') : 'Inbox'}</small></span></button></li>`).join('') : '<li class="hint" style="padding:10px">Nothing found</li>';
+  hits.hidden = false; hydrate(hits);
+}
+q.addEventListener('input', search); q.addEventListener('focus', search);
+q.addEventListener('keydown', e => { if (e.key === 'Enter') $('.hit', hits)?.click(); if (e.key === 'Escape') { q.value = ''; hits.hidden = true; } });
+const locate = o => { MapView.show([o], o.t === 'photo' ? .42 : .8); };
+
+// ---- sync and data ------------------------------------------------------------
+let installer = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installer = e; if (view === 'data') drawData(); });
+const syncLine = () => { const s = Sync.state; return { off: 'Only on this device', ok: 'Synced ' + new Date(s.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), busy: s.left ? `${s.text}, ${s.left} left` : 'Syncing…', offline: 'Offline. Changes are kept and sent later', wait: s.text, error: s.text }[s.mode]; };
+Sync.onstate = s => {
+  const el = $('#sync'); el.innerHTML = ic(s.mode === 'off' || s.mode === 'offline' ? 'cloud-off' : 'cloud', 17) + `<span>${esc(s.mode === 'error' ? 'Sync needs you' : syncLine())}</span>`; el.classList.toggle('bad', s.mode === 'error');
+  $('#dot').hidden = s.mode !== 'error';
+  const st = $('#syncstate'); if (st) { st.innerHTML = esc(syncLine()) + (s.left ? `<div class="bar"><i style="width:${Math.round(100 - 100 * s.left / s.total)}%"></i></div>` : ''); st.classList.toggle('bad', s.mode === 'error'); }
+};
+async function drawData() {
+  const el = $('#v-data'); if (el.contains(document.activeElement) && document.activeElement.matches('input')) return;
+  const c = Sync.conf(), max = setting.get('max', 2048), pics = live('photo'), bytes = pics.reduce((a, o) => a + (o.bytes || 0), 0), app = matchMedia('(display-mode: standalone)').matches, file = location.protocol === 'file:';
+  el.innerHTML = `<div class="cards">
+  <div class="box"><h2>Sync between your devices</h2>
+    ${c ? `<div class="state" id="syncstate"></div><p>Connected to <a href="https://github.com/${esc(c.repo)}" target="_blank" rel="noopener">${esc(c.repo)}</a>. Changes are sent a few seconds after you make them. The other device looks every 10 seconds while it is open, and each time you come back to it.</p>
+      <div class="acts"><button type="button" class="btn pri" data-do="syncnow">${ic('refresh-cw')}Sync now</button><button type="button" class="btn" data-do="reconnect">Change the key</button><button type="button" class="btn warn" data-do="disconnect">Disconnect</button></div>`
+      : `<p>Your pictures and everything about them go into a private GitHub repository that only you can open.</p>
+      <ol><li><a href="https://github.com/new?name=picture-atlas-data&visibility=private" target="_blank" rel="noopener">Create a repository</a> and choose <b>Private</b>.</li>
+      <li><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Create a key</a> (GitHub calls it a fine-grained token). Pick “Only select repositories”, choose that one, and under Permissions give <b>Contents: Read and write</b>.</li>
+      <li>Paste both here, on each device.</li></ol>${connectForm()}`}
+  </div>
+  <div class="box"><h2>Backup</h2><p>One zip file with every picture and all their properties. The pictures inside are normal files, sorted in folders by place.</p>
+    <div class="acts"><button type="button" class="btn pri" data-do="backup">${ic('download')}Save a backup</button><button type="button" class="btn" data-do="restore">${ic('upload')}Restore a backup</button></div>
+    <p>Restoring adds what is missing and keeps the newest version of everything.</p></div>
+  <div class="box"><h2>Install as an app</h2>${app ? '<p>You are using the installed app.</p>' : file ? '<p>You opened the file directly, which is fine for trying it. To install it and to sync, put it online first.</p>' : installer ? `<p>It gets its own icon and window, and works without internet.</p><div class="acts"><button type="button" class="btn pri" data-do="install">${ic('smartphone')}Install</button></div>` : '<p>In Chrome or Edge, open the browser menu and choose “Install app” or “Add to home screen”. It then has its own icon and works without internet.</p>'}
+    <p>Once installed on Android, this app appears in the Share menu, so you can send pictures here from your gallery.</p><p><a href="guide.html">Read the guide</a></p></div>
+  <div class="box"><h2>Pictures</h2><div class="state">${plural(pics.length, 'picture')}, ${size(bytes)}. ${plural(live('place').length, 'place')}.</div>
+    <label class="f">Size kept for new pictures<select id="max">${[[1400, 'Small, 1400 px'], [2048, 'Good, 2048 px'], [3000, 'Large, 3000 px'], [0, 'Original file']].map(([v, n]) => `<option value="${v}" ${v === max ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    <p>GitHub recommends keeping a repository under 1 GB. At “Good”, that is very roughly 2,000 to 3,000 pictures.</p></div>
+  </div>`;
+  Sync.onstate(Sync.state);
+}
+const connectForm = () => `<form id="connect" style="display:grid;gap:10px"><label class="f">Repository<input name="repo" required placeholder="yourname/picture-atlas-data" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(Sync.conf()?.repo || '')}"></label><label class="f">Key<input name="token" type="password" required placeholder="github_pat_…" autocomplete="off"></label><p class="hint">The key stays on this device.</p><p class="state bad" id="cerr" hidden></p><button class="btn pri">Connect</button></form>`;
+$('#v-data').addEventListener('change', e => { if (e.target.id === 'max') setting.set('max', +e.target.value); });
+$('#v-data').addEventListener('submit', async e => {
+  e.preventDefault(); const f = new FormData(e.target), b = $('button', e.target), err = $('#cerr'); b.disabled = true; b.textContent = 'Connecting…'; err.hidden = true;
+  try { await Sync.connect(f.get('repo'), f.get('token')); document.activeElement.blur(); drawData(); toast('Connected'); } catch (x) { err.textContent = x.message; err.hidden = false; b.disabled = false; b.textContent = 'Connect'; }
+});
+
+async function backup() {
+  const pics = live('photo').filter(o => S.have.has(o.id)), parts = [];
+  await new Promise(async (ok, no) => {
+    const z = new fflate.Zip((err, data, last) => { if (err) return no(err); parts.push(data); if (last) ok(); });
+    const add = (name, bytes) => { const f = new fflate.ZipPassThrough(name); z.add(f); f.push(bytes, true); };
+    try {
+      add('atlas.json', new TextEncoder().encode(JSON.stringify({ app: 'picture-atlas', version: 1, objects: [...S.objs.values()] }, null, 1)));
+      for (const [i, o] of pics.entries()) {
+        if (i % 20 === 0) toast(`Packing ${i} of ${pics.length}`);
+        const dir = chain(S.objs, o).map(p => slug(nameOf(p))).join('/') || (isPlaced(o) ? 'at-sea' : 'inbox'), row = await dbGet('img', o.id);
+        add(`pictures/${dir}/${slug(nameOf(o))}_${o.id}.${o.ext || 'jpg'}`, new Uint8Array(await row.full.arrayBuffer()));
+      }
+      z.end();
+    } catch (e) { no(e); }
+  });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(parts, { type: 'application/zip' }));
+  a.download = `picture-atlas-${new Date().toLocaleDateString('en-CA')}.zip`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  toast('Backup saved in your downloads');
+}
+async function restore(file) {
+  try {
+    const all = fflate.unzipSync(new Uint8Array(await file.arrayBuffer())), data = JSON.parse(new TextDecoder().decode(all['atlas.json']));
+    if (data.app !== 'picture-atlas') throw 0;
+    const fresh = newer(S.objs, data.objects); let n = 0;
+    await save(fresh, { remote: true }); // keep their original dates, so the newest version keeps winning
+    for (const [path, bytes] of Object.entries(all)) {
+      const m = /_(P-\w{5})\.(\w+)$/.exec(path); if (!m || S.have.has(m[1]) || !get(m[1])) continue;
+      const full = new Blob([bytes], { type: MIME[m[2]] || 'image/jpeg' }); await putImage(m[1], full, (await shrink(full, 360, .8)).blob); n++;
+      if (n % 10 === 0) toast(`Restoring ${n} pictures`);
+    }
+    announce({ remote: false, ids: [] }); toast(`Restored: ${plural(n, 'picture')} and ${plural(fresh.length, 'change')}`);
+  } catch (e) { console.warn(e); toast('That file is not a Picture atlas backup'); }
+}
+
+// ---- one place for all the buttons -------------------------------------------------
+const DO = {
+  add: () => { const f = $('#files'); f.value = ''; f.click(); },
+  undo: async () => { $('#toast').hidden = true; if (await undoLast()) toast('Undone'); },
+  fit: () => MapView.showAll(), zin: () => MapView.zoom(1.7), zout: () => MapView.zoom(1 / 1.7),
+  close: () => go(view, null, folder), delete: deleteOpen, light: lightbox,
+  locate: () => { const o = get(openId), small = innerWidth <= 820; go('map', small ? null : o.id); requestAnimationFrame(() => requestAnimationFrame(() => locate(o))); },
+  arrangeit: () => { const o = get(openId); go('map'); setTimeout(() => { MapView.setMode('arrange'); MapView.select(o.id); drawDeck(); MapView.show([o], o.t === 'photo' ? .4 : .7); }, 60); },
+  straight: () => { const o = get(openId), a = o.ar || 1, k = Math.sqrt(o.w * o.h / a); patch(o.id, { r: 0, w: k * a, h: k }); },
+  newprop: () => newProp(get(openId).t),
+  pick: () => { picking = !picking; picked.clear(); drawLibrary(); }, more: () => { limit += 300; drawLibrary(); },
+  tray: () => { trayOpen = !trayOpen; drawDeck(); }, placeall: () => placeHere(live('photo').filter(o => !isPlaced(o)).map(o => o.id)),
+  shapes: () => { shapesOpen = !shapesOpen; drawDeck(); },
+  front: () => { const o = get(MapView.sel), z = live(o.t).map(q => q.z || 0); patch(o.id, { z: Math.max(...z) + 1 }); },
+  behind: () => { const o = get(MapView.sel), z = live(o.t).map(q => q.z || 0); patch(o.id, { z: Math.min(...z) - 1 }); },
+  delsel: async () => { const o = get(MapView.sel); if (!o) return; MapView.select(null); await removeObjects([o.id]); toast(`${nameOf(o)} deleted${o.t === 'place' ? '. Its pictures stay' : ''}`, { undo: true }); },
+  syncnow: () => Sync.run(), disconnect: async () => { if (await ask('Disconnect this device?', '<p>Everything stays here and on GitHub. This device just stops following the other one.</p>', 'Disconnect', { danger: true })) { await Sync.disconnect(); drawData(); } },
+  reconnect: () => { const b = $('#v-data .box'); b.innerHTML = '<h2>Change the key</h2>' + connectForm(); },
+  backup: () => backup().catch(e => { console.error(e); toast('The backup could not be made'); }), restore: () => { const f = $('#zipfile'); f.value = ''; f.click(); },
+  install: async () => { installer.prompt(); await installer.userChoice; installer = null; drawData(); }
+};
+document.addEventListener('click', e => {
+  const b = e.target.closest('button,a'); if (!b) { if (!e.target.closest('.find')) hits.hidden = true; return; }
+  const d = b.dataset;
+  if (d.do) return DO[d.do]();
+  if (d.mode) { trayOpen = false; shapesOpen = false; if (openId && innerWidth <= 820) go('map'); MapView.setMode(MapView.mode === d.mode && d.mode !== 'explore' ? 'explore' : d.mode); return drawDeck(); }
+  if (d.find) { hits.hidden = true; q.value = ''; const o = get(d.find); if (isPlaced(o)) { if (innerWidth > 820) openPage(o.id); requestAnimationFrame(() => requestAnimationFrame(() => locate(o))); } else openPage(o.id); return; }
+  if (d.go) return openPage(d.go);
+  if (d.folder) { limit = 180; return go('library', null, d.folder); }
+  if (d.drop) return placeHere([d.drop]);
+  if (d.copy) { navigator.clipboard?.writeText(d.copy).then(() => toast(`${d.copy} copied`), () => { }); return; }
+  const o = openId && get(openId);
+  if (d.shape) return patch(b.closest('#selbar') ? MapView.sel : openId, { shape: d.shape });
+  if (!o) return;
+  if (d.untag) return patch(o.id, { tags: o.tags.filter((_, i) => i !== +d.untag) });
+  if (d.kind) return patch(o.id, { kind: d.kind });
+  if (d.star) return setProp([o.id], d.star, (o.props || {})[d.star] === +d.n ? '' : +d.n);
+  if (d.editprop) return editProp(d.editprop);
+});
+$('#files').onchange = e => addFiles(e.target.files);
+$('#zipfile').onchange = e => e.target.files[0] && restore(e.target.files[0]);
+addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])]; if (f.length && !e.target.closest?.('dialog')) { e.preventDefault(); addFiles(f.map((x, i) => x.name === 'image.png' ? new File([x], 'Pasted picture.png', { type: x.type }) : x)); } });
+addEventListener('dragover', e => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); $('main').classList.add('drop'); } });
+addEventListener('dragleave', e => { if (!e.relatedTarget) $('main').classList.remove('drop'); });
+addEventListener('drop', e => { e.preventDefault(); $('main').classList.remove('drop'); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
+addEventListener('keydown', e => {
+  if (e.target.matches?.('input,textarea,select') || $('dialog[open]')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); DO.undo(); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && MapView.sel) DO.delsel();
+  else if (e.key === 'Escape') { if (MapView.mode !== 'explore') { MapView.setMode('explore'); drawDeck(); } else if (openId) DO.close(); }
+});
+
+// ---- first visit ----------------------------------------------------------------------
+async function welcome() {
+  const f = await ask('Welcome to your atlas', `<p class="hint" style="margin-bottom:4px">Every picture here is an object with its own ID, its own page and its own place on the map.</p>
+    <div class="start"><button value="island">${swatch({ kind: 'sand' })}<span><b>Start with Summer Island</b><small>The map from our first demo: beach, palm grove, lagoon and the rest. You can change all of it.</small></span></button>
+    <button value="empty">${swatch({ kind: 'ocean' })}<span><b>Start with an empty sea</b><small>Draw your own islands.</small></span></button>
+    <button value="sync"><span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic('cloud')}</span><span><b>I already have an atlas</b><small>Connect this device and bring everything here.</small></span></button></div>`, '', { bare: true });
+  setting.set('started', true);
+  if (!f || f.choice === 'island') { await save(STARTER.filter(o => !S.objs.has(o.id)), { remote: true }); MapView.showAll(true); }
+  else if (f.choice === 'sync') go('data');
+}
+async function fromShare() { // pictures that arrived through Android's Share menu
+  const m = /[?&]shared=(\d+)/.exec(location.search); if (!m) return;
+  history.replaceState(null, '', location.pathname + '#map');
+  const files = await dbAll('shared'); if (!files.length) return toast('That app shared a link, not a picture. Save the picture first, then share it from your gallery.');
+  await dbDo('shared', 'readwrite', s => s.clear()); await addFiles(files, '');
+}
+
+(async () => {
+  const dark = matchMedia('(prefers-color-scheme: dark)'), shade = () => { document.documentElement.dataset.dark = dark.matches ? '1' : '0'; MapView.redraw(); }; shade(); dark.onchange = shade;
+  try { await loadAll(); } catch (e) { console.error(e); toast('This browser window does not allow storage. Private windows often block it.'); }
+  let q2 = false; onChange(() => { if (q2) return; q2 = true; queueMicrotask(() => { q2 = false; if (openId && !get(openId)) { go(view, null, folder); return; } draw(); }); });
+  if (location.protocol.startsWith('http') && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));
+  announce({ remote: true, ids: [] }); route(); Sync.start(); document.fonts?.load('italic 600 20px Fraunces').then(() => MapView.redraw());
+  if (location.search.includes('shared=')) { if (!live('place').length && !setting.get('started')) { setting.set('started', true); await save(STARTER, { remote: true }); } await fromShare(); }
+  else if (!setting.get('started') && !S.objs.size) await welcome();
+})();

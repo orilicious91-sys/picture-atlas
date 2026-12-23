@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Picture atlas</title>
+<meta name="description" content="Your pictures as real objects on a map you can zoom into.">
+<meta name="theme-color" content="#0a4c74">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-view="map">
+
+<header class="top">
+  <h1>Picture atlas</h1>
+  <nav aria-label="Main">
+    <a href="#map" data-v="map"><span data-ic="map"></span>Map</a>
+    <a href="#library" data-v="library"><span data-ic="images"></span>Library</a>
+    <button type="button" class="addnav" data-do="add"><span data-ic="plus"></span>Add</button>
+    <a href="#data" data-v="data"><span data-ic="settings-2"></span>Sync &amp; data<i class="dot" id="dot" hidden></i></a>
+  </nav>
+  <a class="sync" id="sync" href="#data"></a>
+  <button type="button" class="btn hot addtop" data-do="add"><span data-ic="image-plus"></span>Add pictures</button>
+</header>
+
+<main>
+  <section id="v-map" class="view">
+    <canvas id="map" tabindex="0" role="application" aria-label="Map of your pictures. Drag to move, scroll or pinch to zoom, arrow keys move, plus and minus zoom."></canvas>
+
+    <div class="find">
+      <span data-ic="search"></span>
+      <input id="q" type="search" autocomplete="off" placeholder="Search the map" aria-label="Search the map">
+      <ul id="hits" hidden></ul>
+    </div>
+
+    <div class="zoom">
+      <button type="button" data-do="undo" id="undo" aria-label="Undo" title="Undo" disabled><span data-ic="undo-2"></span></button>
+      <button type="button" data-do="fit" aria-label="Show the whole map" title="Show the whole map"><span data-ic="maximize"></span></button>
+      <button type="button" data-do="zin" aria-label="Zoom in" title="Zoom in"><span data-ic="plus"></span></button>
+      <button type="button" data-do="zout" aria-label="Zoom out" title="Zoom out"><span data-ic="minus"></span></button>
+    </div>
+
+    <div class="deck">
+      <div id="tray" class="tray" hidden></div>
+      <div id="selbar" class="selbar" hidden></div>
+      <div class="modes" role="group" aria-label="What touching the map does">
+        <button type="button" data-mode="explore"><span data-ic="hand"></span>Explore</button>
+        <button type="button" data-mode="arrange"><span data-ic="move"></span>Arrange</button>
+        <button type="button" data-mode="draw"><span data-ic="pencil-line"></span>Draw a place</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="v-library" class="view" hidden></section>
+  <section id="v-data" class="view" hidden></section>
+
+  <aside id="panel" class="panel" hidden aria-label="Object page"></aside>
+</main>
+
+<dialog id="dlg"></dialog>
+<dialog id="light" class="light" aria-label="Picture, full size"></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<input type="file" id="files" accept="image/*,.svg" multiple hidden>
+<input type="file" id="zipfile" accept=".zip,application/zip" hidden>
+
+<script src="vendor/fflate.js"></script>
+<script src="icons.js"></script>
+<script src="logic.js"></script>
+<script src="store.js"></script>
+<script src="starter.js"></script>
+<script src="map.js"></script>
+<script src="sync.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
