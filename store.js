@@ -38,13 +38,13 @@ const dbDel = (store, ids) => dbDo(store, 'readwrite', s => { for (const i of id
 // ---- the atlas in memory ------------------------------------------
 // S.objs holds every object. Never change one directly: make a changed
 // copy and hand it to save(), so storage, sync, undo and screen all follow.
-const S = { objs: new Map(), have: new Set(), undo: [], listeners: [] };
+const S = { objs: new Map(), have: new Set(), undo: [], listeners: [], rev: 0 }; // rev counts changes
 
 const live = t => [...S.objs.values()].filter(o => o.t === t && !o.del);
-const get = id => { const o = S.objs.get(id); return o && !o.del ? o : null; };
+const get = id => { if (isTagThing(id)) return TagMap.get(id); const o = S.objs.get(id); return o && !o.del ? o : null; };
 const propsOf = on => live('prop').filter(p => p.on === on).sort((a, b) => (a.added || 0) - (b.added || 0));
 const onChange = fn => S.listeners.push(fn);
-const announce = info => S.listeners.forEach(fn => fn(info));
+const announce = info => { S.rev++; S.listeners.forEach(fn => fn(info)); };
 
 async function loadAll() {
   for (const o of await dbAll('objs')) S.objs.set(o.id, o);
@@ -55,6 +55,7 @@ async function loadAll() {
 }
 
 async function save(list, { undo = true, remote = false } = {}) {
+  if (!remote && list.some(o => o.ref || (o.tag && o.t === 'place'))) list = TagMap.real(list); // from the tag map: see tags.js
   if (!list.length) return;
   if (!remote) {
     if (undo) { S.undo.push(list.map(o => S.objs.get(o.id) || { id: o.id, t: o.t, del: true, up: 0 })); if (S.undo.length > 60) S.undo.shift(); }

@@ -35,6 +35,9 @@
       <ul id="hits" hidden></ul>
     </div>
 
+    <div class="which" role="group" aria-label="Which map"><button type="button" data-which="places" aria-pressed="true"><span data-ic="map"></span>Places</button><button type="button" data-which="tags" aria-pressed="false"><span data-ic="tag"></span>Tags</button></div>
+    <p class="notags" id="notags" hidden>Every tag becomes an island here. Add a tag to a picture to see its island appear.</p>
+
     <button type="button" class="pinb" id="pin" data-do="panel" aria-label="Open or close the panel" title="Open or close the panel (I)" aria-pressed="false"><span data-ic="panel-right"></span></button>
 
     <div class="zoom">
@@ -52,7 +55,7 @@
       <div class="modes" role="group" aria-label="What touching the map does">
         <button type="button" data-mode="explore"><span data-ic="hand"></span>Explore</button>
         <button type="button" data-mode="arrange"><span data-ic="move"></span>Select</button>
-        <button type="button" data-mode="draw"><span data-ic="shapes"></span>New place</button>
+        <button type="button" data-mode="draw"><span data-ic="shapes"></span><span id="newlab">New place</span></button>
       </div>
     </div>
   </section>
@@ -76,6 +79,7 @@
 <script src="logic.js"></script>
 <script src="store.js"></script>
 <script src="starter.js"></script>
+<script src="tags.js"></script>
 <script src="map.js"></script>
 <script src="sync.js"></script>
 <script src="app.js"></script>

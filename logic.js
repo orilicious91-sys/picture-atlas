@@ -5,6 +5,7 @@
 // Everything in the atlas is one "object":
 //   a picture  { id:'P-7K3QX', t:'photo', name, parent, x, y, w, h, r, tags, props, ... }
 //   a place    { id:'L-9ABCD', t:'place', name, parent, x, y, w, h, r, pts, color, ... }
+//   a tag island { id:'T-BEACH', t:'tagland', tag, x, y, color, ... }  see tags.js
 //   a ground   { id:'G-7K3QX', t:'ground', name, color, op, edge }  a look you registered
 //   a property { id:'F-2MNPQ', t:'prop',  name, type, on, options }
 // "parent" is the ID of the place it sits in. x, y is its centre on

@@ -52,6 +52,13 @@ main{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;min
 .hit b{display:block;font-weight:600;line-height:1.2;overflow-wrap:anywhere}.hit small{color:var(--mut);font-size:13px}
 .th{width:44px;height:44px;border-radius:9px;object-fit:cover;background:var(--soft);flex:none;display:block}
 .sw{width:44px;height:44px;border-radius:9px;flex:none;border:3px solid var(--k2,#fff);background:var(--k,#46bfd8);box-shadow:0 0 0 1px var(--line)}
+.find{z-index:2}
+.which{position:absolute;top:68px;left:14px;display:flex;gap:2px;padding:4px;background:var(--bg);border-radius:14px;box-shadow:var(--shadow)}
+.which button{display:flex;align-items:center;gap:7px;border:0;background:none;border-radius:10px;min-height:38px;padding:0 13px;font-weight:600;font-size:15px}
+.which button[aria-pressed=true]{background:var(--sea);color:#fff}
+.notags{position:absolute;top:42%;left:50%;transform:translate(-50%,-50%);width:min(320px,80%);text-align:center;background:var(--bg);border-radius:16px;padding:18px;box-shadow:var(--shadow);pointer-events:none}
+.also{display:flex;align-items:center;gap:6px;overflow-x:auto;padding:2px 4px;font-size:14px;color:var(--mut)}.also span{flex:none}.also .tagb{color:var(--ink)}
+.chip .ct{width:auto;padding:0;height:34px;font-weight:600;border-radius:6px}
 .pinb{position:absolute;top:14px;right:14px;width:46px;height:46px;border:0;border-radius:12px;background:var(--bg);display:grid;place-items:center;box-shadow:var(--shadow)}
 .pinb[aria-pressed=true]{background:var(--sea);color:#fff}
 .find{max-width:calc(100% - 84px)}
@@ -245,7 +252,7 @@ body[data-view=map] .toast{bottom:calc(var(--deck,52px) + 30px)}
   .top .addnav .ic{background:var(--coral);color:#1b0a05;border-radius:8px;padding:2px;width:26px;height:22px}
   .dot{position:absolute;top:8px;left:calc(50% + 10px)}
   .panel{position:absolute;inset:0;width:auto;border:0;grid-area:1/1/-1/-1}
-  .find{top:calc(10px + env(safe-area-inset-top,0px));left:10px;width:calc(100% - 76px)}.pinb{top:calc(10px + env(safe-area-inset-top,0px));right:10px}
+  .find{top:calc(10px + env(safe-area-inset-top,0px));left:10px;width:calc(100% - 76px)}.pinb{top:calc(10px + env(safe-area-inset-top,0px));right:10px}.which{top:calc(62px + env(safe-area-inset-top,0px));left:10px}
   .deck{bottom:10px;max-width:calc(100% - 20px);width:max-content}
   .zoom{right:10px;bottom:calc(var(--deck,52px) + 22px)}
   .modes button{padding:0 11px;font-size:15px;gap:6px}

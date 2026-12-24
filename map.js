@@ -4,6 +4,7 @@
 // of the screen and View.s is the zoom (screen pixels per map unit).
 // ---------------------------------------------------------------
 const TAU = Math.PI * 2;
+const background = () => TagMap.on ? 'S-TAGSB' : BACKGROUND; // the tag map can have its own colour
 const BACKGROUND = 'S-BACKG'; // the object that remembers your background colour, so it syncs too
 
 // A place is one plain colour, chosen by you. OLD_COLOURS only serves places
@@ -92,7 +93,7 @@ function loadImg(blob) {
 // ---- the map itself ---------------------------------------------------
 const MapView = (() => {
   const canvas = document.getElementById('map'), c = canvas.getContext('2d');
-  const View = Object.assign({ x: 455, y: 360, s: 1 }, setting.get('view', {}));
+  const View = Object.assign({ x: 455, y: 360, s: 1 }, setting.get(TagMap.on ? 'view.tags' : 'view', {}));
   let W = 0, H = 0, dpr = 1, queued = false, mode = 'explore', drawing = null, tween = 0;
   let sels = [];          // the IDs picked up right now, usually one
   let several = false;    // tapping adds and removes pictures
@@ -105,7 +106,8 @@ const MapView = (() => {
   const nameObj = id => { const p = get(id.slice(2)), b = nameBox.get(id.slice(2)); return p && b ? { id, t: 'name', ...b, w0: b.w } : null; };
   const look = id => isName(id) ? nameObj(id) : get(id);
   const at = id => temp.get(id) || look(id);
-  const all = t => live(t).map(o => temp.get(o.id) || o).filter(isPlaced);
+  const all = t => liveOn(t).map(o => temp.get(o.id) || o).filter(isPlaced);
+  const TOP = 114; // the search box and the Places/Tags switch cover this much
   const S_MIN = .02, S_MAX = 400;
 
   const toScreen = (x, y) => [(x - View.x) * View.s + W / 2, (y - View.y) * View.s + H / 2];
@@ -120,7 +122,7 @@ const MapView = (() => {
   // ---- the background: one plain colour, yours ----------------------------
   let tryColour = null; // while the sliders move, before it is saved
   function ground() {
-    const mine = tryColour || get(BACKGROUND)?.color;
+    const mine = tryColour || get(background())?.color || get(BACKGROUND)?.color;
     return isHex(mine) ? mine : document.documentElement.dataset.dark === '1' ? '#14202b' : '#eef1f4';
   }
   const ink = a => isLight(ground()) ? `rgba(11,42,58,${a})` : `rgba(255,255,255,${a})`; // a line that shows on it
@@ -154,7 +156,7 @@ const MapView = (() => {
     if (shape === 'polaroid') { frame(0); c.fillStyle = '#fff'; c.fill(); }
     else if (b) { frame(0); c.strokeStyle = '#fff'; c.lineWidth = b * 2; c.stroke(); }
     c.save(); shapePath(c, shape, o.w, o.h); c.clip();
-    const img = Pics.pick(o.id, px * Math.min(dpr, 1.5));
+    const img = Pics.pick(o.ref || o.id, px * Math.min(dpr, 1.5));
     if (o.fx || o.fy) c.scale(o.fx ? -1 : 1, o.fy ? -1 : 1); // mirrored
     if (img) {
       if (o.fit === 'crop') { const ia = img.width / img.height, oa = o.w / o.h, w = ia > oa ? o.h * ia : o.w, h = ia > oa ? o.h : o.w / ia; c.drawImage(img, -w / 2, -h / 2, w, h); }
@@ -168,7 +170,7 @@ const MapView = (() => {
   let labelSpot = new Map();
   // the best spot for a name: well inside the place, away from its pictures and smaller places
   function anchor(p, kids, pics) {
-    const ups = cutters(S.objs, p).map(u => at(u.id));
+    const ups = cutters(sceneObjs(), p).map(u => at(u.id));
     const key = [p.w, p.h, p.r || 0, ...[...ups, ...kids, ...pics].flatMap(k => [k.x - p.x, k.y - p.y, k.w])].map(v => Math.round(v * 4)).join();
     const a = labelSpot.get(p.id); if (a && a.key === key && a.pts === p.pts) return a.at;
     const poly = outline(p), m = Math.sqrt(p.w * p.h), lw = m * .036 * p.name.length, lh = m * .1; let best = [0, 0], score = -Infinity;
@@ -192,7 +194,7 @@ const MapView = (() => {
       let a = clamp((size - 34) / 20, 0, 1) * (1 - clamp((size / view - gone[0]) / (gone[1] - gone[0]), 0, 1));
       const nid = NAME + p.id, mine = sels.includes(nid), moving = temp.get(nid); if (mine) a = 1; // a name you hold never fades
       if (p.nn || !p.name || a <= .02 || !onScreen(p) || (mode === 'shape' && p.id === shaping.id)) { nameBox.delete(p.id); continue; }
-      const [ax, ay] = p.nx != null ? [p.nx, p.ny] : anchor(p, kids, onPlace.get(p.id) || []), where = moving ? [moving.x, moving.y] : toWorld(p, ax * p.w, ay * p.h), [x, y] = toScreen(...where);
+      const [ax, ay] = p.nx != null ? [p.nx, p.ny] : p.nameAt || anchor(p, kids, onPlace.get(p.id) || []), where = moving ? [moving.x, moving.y] : toWorld(p, ax * p.w, ay * p.h), [x, y] = toScreen(...where);
       // a name does not show through something lying on top of its place
       if (!mine && places.some((q, j) => j > places.indexOf(p) && opacityOf(q) > .5 && inPlace(objs, q, ...where) && !chain(objs, q).some(u => u.id === p.id))) { nameBox.delete(p.id); continue; }
       const grow = (p.nk || 1) * (moving ? moving.w / moving.w0 : 1), turn = moving ? moving.r : p.nr || 0;
@@ -258,9 +260,10 @@ const MapView = (() => {
     const old = get(id); if (!old || !g) return;
     const now = { ...old, ...g };
     if (old.nx != null) { const [lx, ly] = toLocal(g, ...toWorld(old, old.nx * old.w, old.ny * old.h)); now.nx = lx / g.w; now.ny = ly / g.h; } // a name you placed yourself stays there
-    const after = new Map(S.objs).set(id, now), out = [now];
-    for (const o of live('place')) if (o.parent === id && inOutline(old, o.x, o.y) && !inOutline(now, o.x, o.y)) { const q = { ...o, parent: old.parent || null }; after.set(o.id, q); out.push(q); }
-    for (const o of live('photo')) if (isPlaced(o) && !o.back) {
+    if (old.tag) { const done = save([now]); temp.clear(); redraw(); return done; } // on the tag map, the tag decides who belongs
+    const after = new Map(sceneObjs()).set(id, now), out = [now];
+    for (const o of liveOn('place')) if (o.parent === id && inOutline(old, o.x, o.y) && !inOutline(now, o.x, o.y)) { const q = { ...o, parent: old.parent || null }; after.set(o.id, q); out.push(q); }
+    for (const o of liveOn('photo')) if (isPlaced(o) && !o.back) {
       const was = inOutline(old, o.x, o.y), is = inOutline(now, o.x, o.y); if (was === is && out.length === 1) continue;
       const p = placeAt(after, o.x, o.y), pid = p ? p.id : null; if ((was || is) && pid !== (o.parent || null)) out.push({ ...o, parent: pid });
     }
@@ -280,9 +283,9 @@ const MapView = (() => {
     const k = LANDS[kind][1]; let w, h, x, y, r = 0;
     if (old) { const a = Math.sqrt(old.w * old.h * k); w = a; h = a / k; ({ x, y } = old); r = old.r || 0; }
     else {
-      const low = Math.max(128, cb.deck ? cb.deck() + 34 : 0), room = Math.max(120, H - 66 - low), s = Math.min(W * .5, room * .6) / View.s; w = k >= 1 ? s : s * k; h = k >= 1 ? s / k : s;
-      [x, y] = toMap(W / 2, 66 + room / 2);
-      while (live('place').some(o => isPlaced(o) && Math.hypot(o.x - x, o.y - y) < w * .04)) { x += w * .1; y += w * .1; } // not exactly on top of the last one
+      const low = Math.max(128, cb.deck ? cb.deck() + 34 : 0), room = Math.max(120, H - TOP - low), s = Math.min(W * .5, room * .6) / View.s; w = k >= 1 ? s : s * k; h = k >= 1 ? s / k : s;
+      [x, y] = toMap(W / 2, TOP + room / 2);
+      while (liveOn('place').some(o => isPlaced(o) && Math.hypot(o.x - x, o.y - y) < w * .04)) { x += w * .1; y += w * .1; } // not exactly on top of the last one
     }
     const flat = { x, y, r };
     return { ...shapeFrom(shapeRing(kind, w, h).map(([a, b]) => toWorld(flat, a, b)), r), cor: true, form: LANDS[kind][0] };
@@ -292,10 +295,10 @@ const MapView = (() => {
   const byDepth = objs => (a, b) => chain(objs, a).length - chain(objs, b).length || (a.z || 0) - (b.z || 0) || areaOf(b) - areaOf(a);
   function draw() {
     if (!W) return;
-    const objs = S.objs;
+    const objs = sceneObjs();
     if (stale) { // recount only when something changed
-      shownPlaces = live('place').filter(isPlaced).sort(byDepth(objs)).map(o => o.id);
-      shown = live('photo').filter(isPlaced).sort((a, b) => (b.back ? 1 : 0) - (a.back ? 1 : 0) || (a.z || 0) - (b.z || 0) || a.up - b.up).map(o => o.id);
+      shownPlaces = liveOn('place').filter(isPlaced).sort(byDepth(objs)).map(o => o.id);
+      shown = liveOn('photo').filter(isPlaced).sort((a, b) => (b.back ? 1 : 0) - (a.back ? 1 : 0) || (a.z || 0) - (b.z || 0) || a.up - b.up).map(o => o.id);
       counts = new Map(); onPlace = new Map(); for (const id of shown) { const o = get(id); if (o.parent && !o.back) { const l = onPlace.get(o.parent) || []; if (l.push(o) <= 60) onPlace.set(o.parent, l); } if (!o.back) for (const p of chain(objs, o)) counts.set(p.id, (counts.get(p.id) || 0) + 1); }
       stale = false;
     }
@@ -315,7 +318,7 @@ const MapView = (() => {
 
   // ---- moving around ---------------------------------------------------
   let saveT;
-  function moved() { clearTimeout(saveT); saveT = setTimeout(() => setting.set('view', { x: View.x, y: View.y, s: View.s }), 400); redraw(); cb.move && cb.move(); }
+  function moved() { clearTimeout(saveT); saveT = setTimeout(() => setting.set(TagMap.on ? 'view.tags' : 'view', { x: View.x, y: View.y, s: View.s }), 400); redraw(); cb.move && cb.move(); }
   function zoomAt(px, py, f) {
     const s = clamp(View.s * f, S_MIN, S_MAX), [mx, my] = toMap(px, py);
     View.x = mx - (px - W / 2) / s; View.y = my - (py - H / 2) / s; View.s = s; moved();
@@ -340,17 +343,17 @@ const MapView = (() => {
   function show(list, fill = .8, quick) {
     list = list.filter(o => o && isPlaced(o)); if (!list.length || !W) return;
     const [x0, y0, x1, y1] = box(list);
-    const top = 66, low = Math.max(128, (cb.deck ? cb.deck() : 0) + 34), room = Math.max(120, H - top - low); // the search box and the buttons cover the edges
+    const top = TOP, low = Math.max(128, (cb.deck ? cb.deck() : 0) + 34), room = Math.max(120, H - top - low); // the search box and the buttons cover the edges
     const s = clamp(Math.min(W * fill / (x1 - x0), room * Math.min(1, fill * 1.12) / (y1 - y0)), S_MIN, S_MAX);
     flyTo({ x: (x0 + x1) / 2, y: (y0 + y1) / 2 + (low - top) / 2 / s, s }, quick);
   }
   // slide the map so the buttons do not cover what is picked up
   function reveal() {
     const l = sels.map(at).filter(Boolean); if (!l.length || !cb.deck) return;
-    const [, y0, , y1] = box(l), up = (y1 - View.y) * View.s + H / 2 - (H - cb.deck() - 34), room = (y0 - View.y) * View.s + H / 2 - 76, d = Math.min(up, room);
+    const [, y0, , y1] = box(l), up = (y1 - View.y) * View.s + H / 2 - (H - cb.deck() - 34), room = (y0 - View.y) * View.s + H / 2 - TOP - 8, d = Math.min(up, room);
     if (d > 4) flyTo({ x: View.x, y: View.y + d / View.s, s: View.s });
   }
-  const showAll = quick => { const l = [...live('place'), ...live('photo')].filter(isPlaced); l.length ? show(l, .86, quick) : flyTo({ x: 455, y: 360, s: 1 }, quick); };
+  const showAll = quick => { const l = [...liveOn('place'), ...liveOn('photo')].filter(isPlaced); l.length ? show(l, .86, quick) : flyTo({ x: 455, y: 360, s: 1 }, quick); };
 
   // ---- fingers and mouse -------------------------------------------------
   function hitPhoto(px, py) {
@@ -362,7 +365,7 @@ const MapView = (() => {
     }
     return null;
   }
-  const hitPlace = (px, py) => placeAt(S.objs, ...toMap(px, py));
+  const hitPlace = (px, py) => placeAt(sceneObjs(), ...toMap(px, py));
   function hitBack(px, py) { const q = toMap(px, py); for (let i = shown.length - 1; i >= 0; i--) { const o = get(shown[i]); if (o?.back) { const [lx, ly] = toLocal(o, ...q); if (Math.abs(lx) <= o.w / 2 && Math.abs(ly) <= o.h / 2) return o; } } return null; }
   const hitAny = (px, py) => hitPhoto(px, py) || hitPlace(px, py) || hitBack(px, py); // everything can be picked up
   function hitHandle(px, py) {
@@ -392,7 +395,7 @@ const MapView = (() => {
   // what comes along: everything in the group, and whatever stands on its places
   function carried(base) {
     const out = new Map();
-    for (const o of base.t === 'group' ? sels.map(get) : [base]) { if (!o) continue; if (base.t === 'group') out.set(o.id, o); if (o.t === 'place') for (const k of descendants(S.objs, o.id)) out.set(k.id, k); }
+    for (const o of base.t === 'group' ? sels.map(get) : [base]) { if (!o) continue; if (base.t === 'group') out.set(o.id, o); if (o.t === 'place') for (const k of descendants(sceneObjs(), o.id)) out.set(k.id, k); }
     return [...out.values()];
   }
   function grab(kind, p) {
@@ -406,17 +409,21 @@ const MapView = (() => {
       const [lx, ly] = toLocal(p, o.x, o.y); nameBox.set(p.id, { x: o.x, y: o.y, w: o.w, h: o.h, r: o.r });
       return save([{ ...p, nx: lx / p.w, ny: ly / p.h, nk: (p.nk || 1) * o.w / o.w0, nr: o.r }]);
     }
-    const list = [...temp.values()].filter(o => o.id !== GROUP).map(o => ({ ...o, up: undefined })), mapNow = new Map(S.objs), words = new Set();
+    const list = [...temp.values()].filter(o => o.id !== GROUP).map(o => ({ ...o, up: undefined })), mapNow = new Map(sceneObjs()), words = new Set(); let undoable = true;
     for (const o of list) mapNow.set(o.id, o);
     for (const o of list) {
       if (o.back || !sels.includes(o.id)) continue;
-      let p = placeAt(mapNow, o.x, o.y, o.t === 'place' ? new Set([o.id, ...descendants(S.objs, o.id).map(k => k.id)]) : null);
+      if (TagMap.on) {
+        if (o.t === 'place') { o.parent = null; continue; }
+        const said = TagMap.land(o, mapNow.get(o.parent), placeAt(mapNow, o.x, o.y)); if (said) { words.add(said[0]); undoable = said[1]; } continue;
+      }
+      let p = placeAt(mapNow, o.x, o.y, o.t === 'place' ? new Set([o.id, ...descendants(sceneObjs(), o.id).map(k => k.id)]) : null);
       if (o.t === 'place') while (p && areaOf(p) < areaOf(o)) p = p.parent && mapNow.get(p.parent);
       const pid = p ? p.id : null;
       if (pid !== (get(o.id)?.parent || null)) { o.parent = pid; words.add(p ? `Now on ${p.name || p.form || 'a place'}` : 'Not on a place now'); }
     }
     const done = save(list); temp.clear(); redraw(); // the new version is in memory at once
-    if (words.size === 1) cb.toast && cb.toast([...words][0]);
+    if (words.size === 1) cb.toast && cb.toast([...words][0], undoable);
     cb.live && cb.live();
     await done;
   }
@@ -433,7 +440,7 @@ const MapView = (() => {
   const click45 = r => { const q = Math.PI / 4, near = Math.round(r / q) * q; return tidy(Math.abs(r - near) < .05 ? near : r); }; // clicks into straight angles
 
   function setSels(ids) {
-    sels = withoutInner(S.objs, ids);
+    sels = withoutInner(sceneObjs(), ids);
     refW = subject(true)?.w || 1; cb.select && cb.select(); redraw();
   }
   // hold anything (or right-click it) to pick it up, from anywhere
@@ -447,7 +454,7 @@ const MapView = (() => {
   // hold an empty spot, then draw: a loop that picks up everything inside it
   function startLoop(p) { if (mode !== 'arrange') { mode = 'arrange'; byHold = true; cb.select && cb.select(); } navigator.vibrate?.(15); drawing = [toMap(...p)]; act = { kind: 'loop', held: true }; }
   function closeLoop(loop) {
-    const ids = loop && loop.length > 5 ? caught(S.objs, loop) : [];
+    const ids = loop && loop.length > 5 ? caught(sceneObjs(), loop) : [];
     if (ids.length) setSels(several ? [...new Set([...sels, ...ids])] : ids);
     else { cb.toast('Nothing inside that loop', false); if (byHold && !sels.length) { byHold = false; mode = 'explore'; cb.select && cb.select(); } }
   }
@@ -473,7 +480,7 @@ const MapView = (() => {
         return;
       }
       if (h) grab(h, p);
-      else if (nearSel(...p) && (subject().t !== 'place' || inPlace(S.objs, subject(), ...toMap(...p)) || Math.max(subject().w, subject().h) * View.s < 90)) grab('move', p); // what is picked up comes first, even under other pictures
+      else if (nearSel(...p) && (subject().t !== 'place' || inPlace(sceneObjs(), subject(), ...toMap(...p)) || Math.max(subject().w, subject().h) * View.s < 90)) grab('move', p); // what is picked up comes first, even under other pictures
       else if (free && ph && !ph.lock) { setSels([ph.id]); grab('move', p); }
       else if (mode === 'arrange' && !byHold) { drawing = [toMap(...p)]; act = { kind: 'loop' }; } // Select: one finger draws a loop
       else act = { kind: 'pan' };
@@ -620,12 +627,18 @@ const MapView = (() => {
     setMode(m) { flush(); mode = m; byHold = false; several = false; drawing = null; temp.clear(); canvas.style.cursor = ''; if (m !== 'arrange') setSels([]); else setSels(sels); },
     select(id) { flush(); several = false; setSels(id ? [].concat(id) : []); },
     hold(ids) { flush(); mode = 'arrange'; byHold = true; several = false; setSels([].concat(ids)); }, // pick up, and let go with a tap elsewhere
-    get focus() { return mode === 'shape' ? shaping.id : sels.length === 1 ? sels[0].replace(NAME, '') : null; }, // the one thing being worked on
+    get focus() { return mode === 'shape' ? shaping.id : sels.length === 1 ? sels[0].replace(NAME, '').split('@')[0] : null; }, // the one thing being worked on
     holdName(id) { this.hold(NAME + id); },
     flip(sideways) { // mirror everything picked up, with whatever stands on it
       flush(); const f = subject(true); if (!f || locked()) return;
       const own = f.t === 'group' ? sels.map(get) : [f], ids = new Set(own.map(o => o.id));
       return save([...own, ...carried(f).filter(o => !ids.has(o.id))].filter(isPlaced).map(o => mirror(f, o, sideways, ids.has(o.id))));
+    },
+    // change between the map of places and the map of tags; each remembers where you were
+    setWhich(tags) {
+      this.setMode('explore'); clearTimeout(saveT); cancelAnimationFrame(tween); setting.set(TagMap.on ? 'view.tags' : 'view', { x: View.x, y: View.y, s: View.s });
+      TagMap.on = tags; setting.set('which', tags ? 'tags' : 'places'); stale = true; nameBox.clear(); labelSpot.clear();
+      const v = setting.get(tags ? 'view.tags' : 'view'); if (v) Object.assign(View, v); else showAll(true); redraw();
     },
     setSeveral(on) { flush(); several = on; cb.select && cb.select(); redraw(); },
     setTurnLock(on) { turnLock = on; setting.set('turnLock', on); cb.select && cb.select(); redraw(); },

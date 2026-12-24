@@ -99,7 +99,7 @@ async function addFiles(files, dest) {
   const f = await ask(`Add ${plural(files.length, 'picture')}`, `
     <div class="pre">${prev.map(u => `<img class="th" src="${u}" alt="">`).join('')}</div>
     <label class="f">Where<select name="place">${placeOptions(dest, new Set(), '<option value="">Inbox, I will place them later</option>')}</select></label>
-    <label class="f">Tags for all of them<input name="tags" list="tags" placeholder="beach, golden hour" autocomplete="off"></label>${tagList()}`, 'Add');
+    <label class="f">Tags for all of them<input name="tags" list="tags" placeholder="beach, golden hour" autocomplete="off" value="${esc(currentTag())}"></label>${tagList()}`, 'Add');
   prev.forEach(URL.revokeObjectURL);
   if (!f) return;
   const tags = parseTags(f.get('tags')), place = f.get('place') || null, known = new Set(live('photo').map(o => o.hash).filter(Boolean)), made = [];
@@ -122,7 +122,8 @@ async function addFiles(files, dest) {
     }
     await save(made);
     navigator.storage?.persist?.(); // ask the browser never to clear this to save space
-    if (view === 'map' && place) MapView.show([get(place)], .8);
+    if (view === 'map' && place && !TagMap.on) MapView.show([get(place)], .8);
+    if (view === 'map' && TagMap.on && tags.length) MapView.show(tags.map(t => get(tagId(tagKey(t)))), .8);
     if (!setting.get('knowsHold')) setTimeout(() => toast('Hold anything to pick it up'), 3400);
   }
   toast([full ? 'This device is out of space' : '', made.length ? `${plural(made.length, 'picture')} added` : '', twice ? `${twice} already here, skipped` : '', bad ? `${bad} could not be opened` : ''].filter(Boolean).join('. ') || 'Nothing added');
@@ -130,28 +131,37 @@ async function addFiles(files, dest) {
 // the place you are looking at is the likely one to add to
 function currentPlace() {
   const o = openId && get(openId);
-  if (o?.t === 'place') return o.id;
+  if (o?.t === 'place' && !o.tag) return o.id;
   if (view === 'library' && get(folder)?.t === 'place') return folder;
   return '';
 }
 
+// on the tag map, the island you have open or picked up is the likely tag
+function currentTag() { const o = view === 'map' && TagMap.on && get(openId || MapView.focus); return o?.tag ? o.name : ''; }
+
 // ---- where we are: #map, #map/P-7K3QX, #library@L-BEACH/P-7K3QX -----------
 let view = 'map', openId = null, folder = 'all';
-const go = (v, id, f) => { const h = '#' + v + (v === 'library' && f && f !== 'all' ? '@' + f : '') + (id ? '/' + id : ''); if (location.hash !== h) location.hash = h; else route(); };
+const mapHash = id => (TagMap.on ? '#tags' : '#map') + (id ? '/' + id : '');
+const go = (v, id, f) => { const h = v === 'map' ? mapHash(id) : '#' + v + (v === 'library' && f && f !== 'all' ? '@' + f : '') + (id ? '/' + id : ''); if (location.hash !== h) location.hash = h; else route(); };
 const openPage = id => go(view === 'data' ? 'map' : view, id, folder);
 function route() {
-  const m = /^#(map|library|data)(?:@([\w-]+))?(?:\/([\w-]+))?/.exec(location.hash) || [0, 'map'];
-  const v = m[1], was = view; view = v; if (v === 'library') folder = m[2] || 'all';
+  const m = /^#(map|tags|library|data)(?:@([\w-]+))?(?:\/([\w-]+))?/.exec(location.hash) || [0, TagMap.on ? 'tags' : 'map'];
+  const v = m[1] === 'tags' ? 'map' : m[1], was = view;
+  if (v === 'map' && (m[1] === 'tags') !== TagMap.on) MapView.setWhich(m[1] === 'tags'); view = v; if (v === 'library') folder = m[2] || 'all';
   openId = m[3] && get(m[3]) ? m[3] : null;
   document.body.dataset.view = v; if (!wide()) pinned = false; // on a phone the panel covers the map, so moving on closes it
   for (const n of ['map', 'library', 'data']) $('#v-' + n).hidden = n !== v;
   $$('.top nav a').forEach(a => a.dataset.v === v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  $('.top nav [data-v=map]').href = mapHash(); $('#newlab').textContent = TagMap.on ? 'New tag' : 'New place';
+  $$('.which button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.which === 'tags') === TagMap.on));
   if (was !== v) picked.clear(), picking = false;
   MapView.setOpen(openId); panelFor = null; draw();
 }
 addEventListener('hashchange', route);
 function draw() {
   if (view === 'library') drawLibrary(); if (view === 'data') drawData();
+  if (TagMap.on && view === 'map') queueMicrotask(TagMap.settle);
+  $('#notags').hidden = !(TagMap.on && !TagMap.lands().length);
   drawPanel(); drawDeck();
   $('#undo').disabled = !S.undo.length;
 }
@@ -168,15 +178,23 @@ function togglePanel() {
   const id = MapView.focus && get(MapView.focus) ? MapView.focus : null; if (!wide()) MapView.setMode('explore');
   if (wide() || !id) pin(true); id ? go('map', id) : showList();
 }
-function showList() { pin(true); openId = null; MapView.setMode('explore'); history.replaceState(null, '', '#map'); panelFor = null; drawPanel(); }
+function showList() { pin(true); openId = null; MapView.setMode('explore'); history.replaceState(null, '', mapHash()); panelFor = null; drawPanel(); }
 function followPick() { // show the page of what is picked up, without adding a step to the Back button
   if (!pinned || view !== 'map' || !wide() || MapView.mode === 'explore') return;
   const id = MapView.focus && get(MapView.focus) ? MapView.focus : null; if (id === openId) return;
-  openId = id; history.replaceState(null, '', '#map' + (id ? '/' + id : '')); panelFor = null; drawPanel();
+  openId = id; history.replaceState(null, '', mapHash(id)); panelFor = null; drawPanel();
 }
 // nothing picked up: everything that is on the map, and the grounds you registered
 function drawOverview(el) {
   const top = panelFor === 'all' ? el.scrollTop : 0, n = countPics(), loose = live('photo').filter(o => isPlaced(o) && !get(o.parent)), row = (id, pic, name, small, d = 0) => `<button type="button" data-see="${id}" style="--d:${d}">${pic}<span>${esc(name)}</span><small>${small || ''}</small></button>`;
+  if (TagMap.on) {
+    const bare = live('photo').filter(o => !(o.tags || []).length).length, lands = [...TagMap.lands()].sort((a, b) => a.name.localeCompare(b.name));
+    el.innerHTML = `<div class="phead"><b class="ptitle">Tags</b><button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button></div>
+    <div class="pbody"><div class="sec">${lands.length ? `<div class="side flat">${lands.map(o => row(o.id, swatch(o), o.name, TagMap.pics(o.id).length)).join('')}</div>` : '<p class="hint">No tags yet. Add a tag to a picture and its island appears here.</p>'}</div>
+      ${bare ? `<div class="acts"><button type="button" class="btn sm" data-folder="untagged">${ic('tag', 17)}${plural(bare, 'picture')} without a tag</button></div>` : ''}
+      <div class="acts"><button type="button" class="btn sm" data-do="paint">${ic('palette', 17)}Background colour</button>${lands.length > 1 ? `<button type="button" class="btn sm" data-do="tidytags">${ic('layout-grid', 17)}Arrange the islands again</button>` : ''}</div></div>`;
+    el.hidden = false; el.scrollTop = top; panelFor = 'all'; return;
+  }
   const places = placeTree();
   el.innerHTML = `<div class="phead"><b class="ptitle">On the map</b><button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button></div>
   <div class="pbody"><div class="sec"><h3>Places</h3>${places.length ? `<div class="side flat">${places.map(([p, d]) => row(p.id, swatch(p), nameOf(p), n.get(p.id), d)).join('')}</div>` : '<p class="hint">No places yet. Press “New place” to make one.</p>'}</div>
@@ -190,7 +208,7 @@ function drawOverview(el) {
 const grounds = () => live('ground').sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 const lookOf = o => ({ color: colourOf(o), op: opacityOf(o), edge: !!hasEdge(o) });
 const sameLook = (a, b) => { const x = lookOf(a), y = lookOf(b); return x.color.toLowerCase() === y.color.toLowerCase() && Math.abs(x.op - y.op) < .005 && x.edge === y.edge; };
-const users = g => live('place').filter(p => p.gid === g.id && sameLook(p, g)); // places that wear this ground now
+const users = g => [...live('place'), ...TagMap.lands()].filter(p => p.gid === g.id && sameLook(p, g)); // places that wear this ground now
 async function registerGround(look, ids = []) {
   const f = await ask('Register this ground', `<div class="gshow">${swatch(look)}</div><label class="f">Name<input type="text" name="name" required maxlength="40" placeholder="Fresh snow" autocomplete="off"></label><p class="hint">You can then put it on any place with one tap.</p>`, 'Register');
   const name = f?.get('name').trim(); if (!name) return;
@@ -235,30 +253,30 @@ function drawPanel() {
   // never redraw a field somebody is typing in
   if (panelFor === o.id && el.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea')) { panelStale = true; return; }
   panelStale = false;
-  const top = panelFor === o.id ? el.scrollTop : 0, photo = o.t === 'photo', ups = chain(S.objs, o);
-  const defs = propsOf(o.t).map(p => propRow(p, (o.props || {})[p.id])).join('');
+  const top = panelFor === o.id ? el.scrollTop : 0, photo = o.t === 'photo', tag = !!o.tag, ups = chain(S.objs, o), here = TagMap.on ? tag || TagMap.of(o.id).length : !tag && isPlaced(o);
+  const defs = (tag ? [] : propsOf(o.t)).map(p => propRow(p, (o.props || {})[p.id])).join('');
   const crumbs = ups.length ? ups.map(p => `<button type="button" data-go="${p.id}">${esc(nameOf(p))}</button>`).join('<span aria-hidden="true">›</span>') : photo ? (isPlaced(o) ? 'On the map, not on a place' : 'In the inbox, not on the map yet') : '';
-  const inside = photo ? live('photo').filter(q => q.id !== o.id && o.parent && q.parent === o.parent) : live('photo').filter(q => chain(S.objs, q).some(p => p.id === o.id));
+  const inside = tag ? TagMap.pics(o.id) : photo ? live('photo').filter(q => q.id !== o.id && o.parent && q.parent === o.parent) : live('photo').filter(q => chain(S.objs, q).some(p => p.id === o.id));
   const skip = photo ? new Set() : new Set([o.id, ...descendants(S.objs, o.id).map(k => k.id)]);
   el.innerHTML = `
   <div class="phead">
     <button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button>
     ${view === 'map' ? `<button type="button" class="ib" data-do="overview" aria-label="Show the list" title="Show the list">${ic('list')}</button>` : ''}
     <button type="button" class="oid" data-copy="${o.id}" title="Copy this ID">${o.id} ${ic('copy', 15)}</button>
-    ${isPlaced(o) ? `<button type="button" class="btn sm" data-do="locate">${ic('map-pin', 17)}Show on map</button>` : ''}
+    ${here ? `<button type="button" class="btn sm" data-do="locate">${ic('map-pin', 17)}Show on map</button>` : ''}
     <button type="button" class="ib" data-do="delete" aria-label="Delete">${ic('trash-2')}</button>
   </div>
   <div class="pbody">
     ${photo ? `<button type="button" class="big" data-do="light" aria-label="Full size"><img alt="" id="bigimg" ${S.have.has(o.id) ? '' : 'hidden'}>${S.have.has(o.id) ? '' : '<div class="wait">This picture is still on its way from your other device.</div>'}</button>`
       : `<button type="button" class="ground" data-do="colourit" style="--k:${colourOf(o)}" aria-label="Change the colour"><span>${ic('palette', 17)}Change the colour</span></button>`}
-    <div><textarea class="title" data-f="name" rows="1" aria-label="Name" placeholder="${photo ? 'Name' : 'Name this place'}">${esc(o.name)}</textarea><nav class="crumbs" aria-label="Where it is">${crumbs}</nav></div>
+    <div><textarea class="title" data-f="name" rows="1" aria-label="Name" placeholder="${photo ? 'Name' : tag ? 'Name of the tag' : 'Name this place'}">${esc(o.name)}</textarea><nav class="crumbs" aria-label="Where it is">${crumbs}</nav></div>
     ${photo ? '' : `<div class="sec"><h3>My grounds</h3><div class="kinds">${groundButtons(o)}<button type="button" data-do="register">${ic('bookmark-plus', 22)}<span>Register this ground</span></button></div>${get(o.gid) && !sameLook(o, get(o.gid)) ? `<button type="button" class="btn sm" style="margin-top:8px" data-do="regupdate">${ic('refresh-cw', 17)}Save these changes to ${esc(get(o.gid).name)}</button>` : ''}</div>`}
     <div class="props">
-      ${fixed('map-pin', photo ? 'Place' : 'Inside', `<select data-f="parent" aria-label="Place">${placeOptions(o.parent, skip, photo ? `<option value="" ${!o.parent ? 'selected' : ''}>${isPlaced(o) ? 'Not on a place' : 'Inbox'}</option>${isPlaced(o) ? '<option value="inbox">Inbox (take off the map)</option>' : ''}` : '<option value="">Nothing, it stands alone</option>')}</select>`)}
-      ${photo ? fixed('tag', 'Tags', `<div class="chips">${(o.tags || []).map((t, i) => `<span class="chip">${esc(t)}<button type="button" data-untag="${i}" aria-label="Remove ${esc(t)}">${ic('x', 15)}</button></span>`).join('')}</div><input data-addtag list="tags" placeholder="Add a tag" aria-label="Add a tag" autocomplete="off">${tagList()}`) : ''}
+      ${tag ? '' : fixed('map-pin', photo ? 'Place' : 'Inside', `<select data-f="parent" aria-label="Place">${placeOptions(o.parent, skip, photo ? `<option value="" ${!o.parent ? 'selected' : ''}>${isPlaced(o) ? 'Not on a place' : 'Inbox'}</option>${isPlaced(o) ? '<option value="inbox">Inbox (take off the map)</option>' : ''}` : '<option value="">Nothing, it stands alone</option>')}</select>`)}
+      ${photo ? fixed('tag', 'Tags', `<div class="chips">${(o.tags || []).map((t, i) => `<span class="chip"><button type="button" class="ct" data-gotag="${tagId(tagKey(t))}" title="See it on the tag map">${esc(t)}</button><button type="button" data-untag="${i}" aria-label="Remove ${esc(t)}">${ic('x', 15)}</button></span>`).join('')}</div><input data-addtag list="tags" placeholder="Add a tag" aria-label="Add a tag" autocomplete="off">${tagList()}`) : ''}
       ${photo ? fixed('calendar', 'Date', `<input type="date" data-f="date" value="${esc(o.date || '')}" aria-label="Date">`) : ''}
       ${defs}
-      <div><button type="button" class="btn sm" data-do="newprop">${ic('plus', 17)}Add a property</button></div>
+      ${tag ? '' : `<div><button type="button" class="btn sm" data-do="newprop">${ic('plus', 17)}Add a property</button></div>`}
     </div>
     <div class="sec"><h3>Note</h3><textarea data-f="note" aria-label="Note">${esc(o.note || '')}</textarea></div>
     ${photo ? `<div class="sec"><h3>Look on the map</h3>
@@ -269,16 +287,16 @@ function drawPanel() {
         <label><input type="checkbox" data-c="crop" ${o.fit === 'crop' ? 'checked' : ''}>When stretched, crop instead of distorting</label>
         <label><input type="checkbox" data-c="back" ${o.back ? 'checked' : ''}>Use as background, under the places</label>
       </div>
-      ${isPlaced(o) ? `<div class="acts" style="margin-top:6px"><button type="button" class="btn sm" data-do="arrangeit">${ic('move', 17)}Move, turn, stretch</button><button type="button" class="btn sm" data-do="straight">Straighten and reset proportions</button></div>` : ''}</div>`
+      ${here ? `<div class="acts" style="margin-top:6px"><button type="button" class="btn sm" data-do="arrangeit">${ic('move', 17)}Move, turn, stretch</button>${TagMap.on ? '' : '<button type="button" class="btn sm" data-do="straight">Straighten and reset proportions</button>'}</div>` : ''}</div>`
       : `<div class="acts"><button type="button" class="btn sm pri" data-do="shapeit">${ic('blend', 17)}Edit the shape</button><button type="button" class="btn sm" data-do="arrangeit">${ic('move', 17)}Move, turn, stretch</button><button type="button" class="btn sm" data-do="add">${ic('image-plus', 17)}Add pictures here</button></div>
       <div class="checks"><label><input type="checkbox" data-c="edge" ${hasEdge(o) ? 'checked' : ''}>Border around it</label>
         <label><input type="checkbox" data-c="nn" ${o.nn ? '' : 'checked'}>Show its name on the map</label>
         ${ups.length ? `<label><input type="checkbox" data-c="free" ${o.free ? 'checked' : ''}>May stick out of ${esc(nameOf(ups[ups.length - 1]))}</label>` : ''}
         <label><input type="checkbox" data-c="lock" ${o.lock ? 'checked' : ''}>Lock it, so it cannot be changed by accident</label></div>
-      <div class="acts"><button type="button" class="btn sm warn" data-do="delete">${ic('trash-2', 17)}Delete this place</button></div>`}
+      <div class="acts"><button type="button" class="btn sm warn" data-do="delete">${ic('trash-2', 17)}Delete this ${tag ? 'tag' : 'place'}</button></div>`}
     ${inside.length ? `<div class="sec"><h3>${photo ? 'Also on ' + esc(nameOf(get(o.parent))) : plural(inside.length, 'picture') + ' here'}</h3><div class="minis">${inside.slice(0, 12).map(q => `<button type="button" data-go="${q.id}" aria-label="${esc(nameOf(q))}">${thumb(q)}</button>`).join('')}</div>
-      <button type="button" class="btn sm" style="margin-top:8px" data-folder="${photo ? o.parent : o.id}">${ic('folder', 17)}Open as a folder</button></div>` : ''}
-    <p class="hint">Added ${new Date(o.added > 1 ? o.added : Date.now()).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}${photo && o.iw ? `. ${o.iw} × ${o.ih} px${o.bytes ? ', ' + size(o.bytes) : ''}` : ''}</p>
+      <button type="button" class="btn sm" style="margin-top:8px" ${tag ? `data-tagfolder="${esc(o.tag)}"` : `data-folder="${photo ? o.parent : o.id}"`}>${ic('folder', 17)}Open as a folder</button></div>` : ''}
+    <p class="hint" ${tag ? 'hidden' : ''}>Added ${new Date(o.added > 1 ? o.added : Date.now()).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}${photo && o.iw ? `. ${o.iw} × ${o.ih} px${o.bytes ? ', ' + size(o.bytes) : ''}` : ''}</p>
   </div>`;
   el.hidden = false; hydrate(el); drawShapeIcons(el); fitTitle();
   if (photo && S.have.has(o.id)) showBig(o.id);
@@ -307,6 +325,7 @@ panel.addEventListener('keydown', e => {
 panel.addEventListener('change', async e => {
   const o = get(openId), t = e.target; if (!o) return;
   if (t.dataset.f === 'parent') return setParent(o, t.value);
+  if (o.tag && t.dataset.f === 'name') return renameTag(o, t.value);
   if (t.dataset.f) { const v = t.dataset.f === 'name' ? t.value.replace(/\s+/g, ' ').trim() : t.value; if (v !== (o[t.dataset.f] || '')) await patch(o.id, { [t.dataset.f]: v }); return; }
   if ('addtag' in t.dataset) { const now = parseTags([...(o.tags || []), t.value].join(',')); t.value = ''; if (now.length !== (o.tags || []).length) { panelFor = null; await patch(o.id, { tags: now }); $('[data-addtag]', panel)?.focus(); } return; }
   if (t.dataset.c) return patch(o.id, t.dataset.c === 'nn' ? { nn: !t.checked } : t.dataset.c === 'crop' ? { fit: t.checked ? 'crop' : 'stretch' } : { [t.dataset.c]: t.checked });
@@ -368,6 +387,7 @@ async function editProp(id) {
 // Delete anything. When something stands on a place, ask what should happen to it.
 async function deleteThings(ids) {
   ids = ids.filter(get); if (!ids.length) return false;
+  if (ids.some(isTagThing)) return deleteOnTags(ids);
   const things = ids.map(get), on = new Map(); for (const o of things) if (o.t === 'place') for (const k of descendants(S.objs, o.id)) if (!ids.includes(k.id)) on.set(k.id, k);
   const what = things.length === 1 ? nameOf(things[0]) : `${things.length} things`; let all = ids, stay = '';
   if (on.size) {
@@ -383,6 +403,49 @@ async function deleteThings(ids) {
 }
 const deleteOpen = () => deleteThings([openId]);
 
+// ---- tags as islands ---------------------------------------------------------
+const without = (o, key, id) => { const spots = { ...(o.spots || {}) }; delete spots[id]; return { ...o, tags: (o.tags || []).filter(t => tagKey(t) !== key), spots }; };
+async function deleteOnTags(ids) {
+  const lands = ids.filter(isTagLand).map(get), seen = ids.filter(i => i.includes('@')).map(get), next = new Map(), edit = (id, fn) => next.set(id, fn(next.get(id) || S.objs.get(id)));
+  const n = new Set(lands.flatMap(l => TagMap.pics(l.id).map(p => p.id))).size, refs = [...new Set(seen.map(v => v.ref))]; let word;
+  if (lands.length) { // an island is a tag: deleting it takes the tag off its pictures
+    word = lands.length === 1 ? lands[0].name : plural(lands.length, 'tag');
+    if (n && !await ask(`Delete the tag${lands.length > 1 ? 's' : ''} ${esc(lands.map(l => l.name).join(', '))}?`, `<p>${plural(n, 'picture')} will lose ${lands.length > 1 ? 'these tags' : 'this tag'}. The pictures themselves stay in your atlas.</p>`, 'Delete the tag', { danger: true })) return false;
+    for (const l of lands) { for (const p of TagMap.pics(l.id)) edit(p.id, o => without(o, l.tag, l.id)); next.set(l.id, { id: l.id, t: 'tagland', del: true }); }
+  }
+  if (seen.length) {
+    const one = refs.length === 1, names = [...new Set(seen.map(v => get(v.parent).name))].join(', '), what = one ? nameOf(seen[0]) : plural(refs.length, 'picture');
+    const f = await ask(`Delete ${esc(what)}?`, `<div class="start">
+      <button value="untag">${ic('tag')}<span><b>Only take off the tag ${esc(names)}</b><small>${one ? 'The picture stays' : 'The pictures stay'} everywhere else.</small></span></button>
+      <button value="all">${ic('trash-2')}<span><b>Delete ${one ? 'the picture' : 'the pictures'} from the atlas</b><small>${one ? 'It disappears' : 'They disappear'} from both maps and every tag.</small></span></button></div>
+      <div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true });
+    if (!f) return false;
+    if (f.choice === 'all') { for (const id of refs) next.set(id, tomb(S.objs.get(id))); word ||= what; }
+    else { for (const v of seen) edit(v.ref, o => without(o, get(v.parent).tag, v.parent)); word ||= `${names} taken off ${what}`; MapView.setMode('explore'); await save([...next.values()]); toast(word, { undo: true }); return true; }
+  }
+  MapView.setMode('explore'); if (next.get(openId)?.del) go(view, null, folder);
+  await save([...next.values()]); toast(`${word} deleted`, { undo: true }); return true;
+}
+async function renameTag(land, value) { // renaming an island renames the tag on every picture
+  const name = parseTags(value)[0], key = name && tagKey(name), id = name && tagId(key); if (!name || name === land.name) { panelFor = null; return drawPanel(); }
+  const other = id !== land.id && get(id); if (other && !await ask(`Join ${esc(other.name)}?`, `<p>There is already an island for ${esc(other.name)}. The pictures of ${esc(land.name)} will move there.</p>`, 'Join them')) { panelFor = null; return drawPanel(); }
+  const old = S.objs.get(land.id), out = TagMap.pics(land.id).map(p => { const spots = { ...(p.spots || {}) }; if (id !== land.id) { if (spots[land.id] && !other) spots[id] = spots[land.id]; delete spots[land.id]; } return { ...p, tags: TagMap.swapTag(p.tags, land.tag, name), spots }; });
+  if (id === land.id) out.push({ ...(old || { id, t: 'tagland', tag: key, x: land.x, y: land.y, fit: true, auto: true }), name });
+  else { if (!other) out.push({ ...TagMap.real([land])[0], id, tag: key, name }); out.push({ id: land.id, t: 'tagland', del: true }); }
+  const was = openId === land.id; openId = was ? null : openId; await save(out); toast(`Renamed to ${name}`, { undo: true }); if (was) go('map', id);
+}
+async function newTag(s) { // an island drawn or inserted on the tag map is a new tag
+  const f = await ask('New tag', '<label class="f">Name<input type="text" name="name" required maxlength="60" placeholder="golden hour" autocomplete="off"></label><p class="hint">Then drag pictures onto it, or add the tag on their pages.</p>', 'Create'), name = parseTags(f?.get('name'))[0]; if (!name) return;
+  const key = tagKey(name), id = tagId(key), there = get(id); if (there) { MapView.setMode('explore'); MapView.show([there], .7); return toast(`${there.name} already has an island`); }
+  await save([{ ...s, id, t: 'place', tag: key, name, made: true, color: setting.get('fill', '#ffd166'), z: 0, tags: [], props: {}, note: '', unit: Math.min(34, Math.sqrt(s.w * s.h) / 4), added: Date.now() }]);
+  MapView.hold(id); openPaint([id]); drawDeck(); MapView.reveal(); toast(`${name} created. Choose its colour`);
+}
+async function tagSel() { // give the picked-up pictures one more tag: they appear on that island too
+  const refs = [...new Set(MapView.sels.map(get).map(o => o.ref || o.id))], n = plural(refs.length, 'picture');
+  const f = await ask(`Tag ${n}`, `<label class="f">Tags to add<input type="text" name="v" list="tags" autocomplete="off"></label>${tagList()}<p class="hint">${refs.length === 1 ? 'It appears' : 'They appear'} on each of these islands. Nothing is copied.</p>`, 'Add tags'), t = parseTags(f?.get('v')); if (!t.length) return;
+  await save(refs.map(id => S.objs.get(id)).map(o => ({ ...o, tags: parseTags([...(o.tags || []), ...t].join(',')) }))); toast(`${t.join(', ')} added to ${n}`, { undo: true });
+}
+
 function lightbox() {
   const d = $('#light'); if (!bigUrl || bigFor !== openId) return; const o = get(openId);
   d.innerHTML = `<img src="${bigUrl}" alt="${esc(nameOf(o))}"><div class="tb"><a class="ib" href="${bigUrl}" download="${slug(nameOf(o))}.${o.ext || 'jpg'}" aria-label="Save this picture">${ic('download')}</a><button type="button" class="ib" aria-label="Close" data-x>${ic('x')}</button></div>`;
@@ -394,7 +457,7 @@ let look = setting.get('look', 'grid'), sort = setting.get('sort', 'new'), text 
 const picked = new Set();
 function libraryList() {
   let l = live('photo');
-  if (folder === 'inbox') l = l.filter(o => !isPlaced(o)); else if (folder === 'loose') l = l.filter(o => isPlaced(o) && !get(o.parent)); else if (folder !== 'all') l = l.filter(o => chain(S.objs, o).some(p => p.id === folder));
+  if (folder === 'inbox') l = l.filter(o => !isPlaced(o)); else if (folder === 'loose') l = l.filter(o => isPlaced(o) && !get(o.parent)); else if (folder === 'untagged') l = l.filter(o => !(o.tags || []).length); else if (folder !== 'all') l = l.filter(o => chain(S.objs, o).some(p => p.id === folder));
   const props = propsOf('photo'), words = fold(text).split(/\s+/).filter(Boolean);
   l = l.filter(o => matches(S.objs, props, o, words) && onTags.every(t => (o.tags || []).some(x => fold(x) === t)));
   if (filt) l = l.filter(o => { const v = (o.props || {})[filt.p]; return filt.v === '?' ? v == null : filt.v === '*' ? v != null : String(v) === filt.v; });
@@ -403,9 +466,9 @@ function libraryList() {
 }
 function drawLibrary() {
   const el = $('#v-library'), f = get(folder), n = countPics(), pics = live('photo');
-  if (!['all', 'inbox', 'loose'].includes(folder) && !f) folder = 'all';
+  if (!['all', 'inbox', 'loose', 'untagged'].includes(folder) && !f) folder = 'all';
   const inbox = pics.filter(o => !isPlaced(o)).length, loose = pics.filter(o => isPlaced(o) && !get(o.parent)).length;
-  const title = f ? nameOf(f) : { all: 'All pictures', inbox: 'Inbox', loose: 'Not on a place' }[folder], list = libraryList(), subs = f ? kidsOf(f.id) : folder === 'all' ? kidsOf(null) : [];
+  const title = f ? nameOf(f) : { all: 'All pictures', inbox: 'Inbox', loose: 'Not on a place', untagged: 'Without a tag' }[folder], list = libraryList(), subs = f ? kidsOf(f.id) : folder === 'all' ? kidsOf(null) : [];
   const old = $('.lib', el), top = old && el.dataset.f === folder ? old.scrollTop : 0, hadFocus = document.activeElement?.id === 'lq' && [document.activeElement.selectionStart];
   const sideBtn = (id, icon, name, c, d = 0) => `<button type="button" data-folder="${id}" style="--d:${d}" ${folder === id ? 'aria-current="true"' : ''}>${icon}<span>${name}</span><small>${c || ''}</small></button>`;
   const tags = allTags(), props = propsOf('photo');
@@ -482,17 +545,18 @@ function drawDeck() {
     const named = n === 1 && ids[0].startsWith('N:') && get(ids[0].slice(2)), kind = t => n > 0 && !named && ids.every(id => get(id).t === t), pics = kind('photo'), lands = kind('place'), lock = !named && MapView.locked, v = MapView.measure() || { size: 100, angle: 0 };
     const t = (act, icon, name, on, full = name) => `<button type="button" class="tool" data-do="${act}" aria-label="${full}" title="${full}" ${on == null ? '' : `aria-pressed="${on}"`}>${ic(icon)}<span>${name}</span></button>`;
     const first = lock ? `<span class="ttl">Locked</span>` : n ? `<button type="button" class="ib" data-step="-1" aria-label="Smaller" title="Smaller">${ic('minus')}</button><button type="button" class="val" data-do="typesize" id="szv" aria-label="Type a size">${v.size}%</button><button type="button" class="ib" data-step="1" aria-label="Bigger" title="Bigger">${ic('plus')}</button><button type="button" class="val" data-do="typeangle" id="angv" aria-label="Type an angle">${v.angle}°</button>` : '<p>Tap everything you want.</p>';
+    const also = pics && o && o.ref ? TagMap.of(o.ref).filter(v => v.id !== o.id) : [];
     const list = named ? [t('namereset', 'refresh-cw', 'Reset', null, 'Put the name back'), t('delsel', 'trash-2', 'Hide', null, 'Hide the name')]
       : lock ? [t('lock', 'lock', 'Unlock')]
       : [t('several', 'list-checks', 'Several', MapView.several, 'Pick several things'), ...(!n ? [] : [
         lands && t('colour', 'palette', 'Colour'), lands && o && t('shapesel', 'blend', 'Shape', null, 'Edit the shape'), lands && o && !(o.nn && o.name) && t('nameit', 'type', 'Name', null, o.name ? 'Pick up its name' : 'Give it a name'),
-        pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), t('fliph', 'flip-vertical-2', 'Mirror', null, 'Mirror left to right'), t('flipv', 'flip-horizontal-2', 'Flip', null, 'Flip upside down'), t('dup', 'copy-plus', 'Copy', null, 'Duplicate'),
+        pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), t('fliph', 'flip-vertical-2', 'Mirror', null, 'Mirror left to right'), t('flipv', 'flip-horizontal-2', 'Flip', null, 'Flip upside down'), TagMap.on ? pics && t('tagsel', 'tag', 'Add tag', null, 'Add a tag') : t('dup', 'copy-plus', 'Copy', null, 'Duplicate'),
         t('front', 'bring-to-front', 'Front', null, 'Bring to front'), t('behind', 'send-to-back', 'Back', null, 'Send to back'), t('turnlock', 'rotate-cw', 'Turning', !MapView.turnLock, MapView.turnLock ? 'Turning is off' : 'Turning is on'), t('lock', 'lock-open', 'Lock', null, 'Lock in place'), t('delsel', 'trash-2', 'Delete')])].filter(Boolean);
     const tools = shapesOpen && pics ? `<div class="shapes">${shapeButtons(o ? o.shape || 'round' : '')}</div>` : `<div class="toolrow" style="--n:${list.length > 6 ? Math.ceil(list.length / 2) : Math.max(4, list.length)}">${list.join('')}</div>`;
-    bar.innerHTML = `<div class="r1">${first}<span class="gap"></span>${named ? '<span class="ttl">Name</span>' : o ? `<button type="button" class="btn sm" data-go="${o.id}">Open</button>` : n ? `<span class="ttl">${n} picked</span>` : ''}<button type="button" class="btn sm pri" data-do="${shapesOpen ? 'shapes' : 'done'}">${shapesOpen ? 'Back' : 'Done'}</button></div>${tools}`;
+    bar.innerHTML = `<div class="r1">${first}<span class="gap"></span>${named ? '<span class="ttl">Name</span>' : o ? `<button type="button" class="btn sm" data-go="${o.ref || o.id}">Open</button>` : n ? `<span class="ttl">${n} picked</span>` : ''}<button type="button" class="btn sm pri" data-do="${shapesOpen ? 'shapes' : 'done'}">${shapesOpen ? 'Back' : 'Done'}</button></div>${tools}${also.length ? `<div class="also"><span>Same picture on</span>${also.map(v => `<button type="button" class="tagb" data-spot="${v.id}">${esc(get(v.parent).name)}</button>`).join('')}</div>` : ''}`;
   }
   drawShapeIcons(bar);
-  tray.hidden = !box.length || m === 'draw' || modes.hidden;
+  tray.hidden = TagMap.on || !box.length || m === 'draw' || modes.hidden;
   if (!tray.hidden) {
     tray.innerHTML = `<div class="hd">${ic('inbox')}<span>${plural(box.length, 'picture')} to place</span>${trayOpen ? `<button type="button" class="btn sm" data-do="placeall">Place all here</button>` : ''}<button type="button" class="btn sm" data-do="tray">${trayOpen ? 'Hide' : 'Show'}</button></div>${trayOpen ? `<div class="row">${box.slice(0, 60).map(q => `<button type="button" data-drop="${q.id}" aria-label="Place ${esc(nameOf(q))}">${thumb(q)}</button>`).join('')}</div>` : ''}`;
     hydrate(tray);
@@ -533,7 +597,7 @@ function openPaint(what) {
   readColour(); buildPaint();
 }
 // the colours already on the map, so islands can match
-function usedColours() { const n = new Map(); for (const c of [...live('place').map(colourOf), MapView.ground()]) n.set(c.toLowerCase(), (n.get(c.toLowerCase()) || 0) + 1); return [...n].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([c]) => c); }
+function usedColours() { const n = new Map(); for (const c of [...liveOn('place').map(colourOf), MapView.ground()]) n.set(c.toLowerCase(), (n.get(c.toLowerCase()) || 0) + 1); return [...n].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([c]) => c); }
 function buildPaint() {
   $('#paint').innerHTML = `<div class="r1"><b class="ttl">${painting === 'ground' ? 'Background' : !Array.isArray(painting) ? 'Ground: ' + esc(get(painting).name) : painting.length === 1 ? esc(nameOf(get(painting[0]))) : painting.length + ' places'}</b><span class="gap"></span><div class="seg" role="group" aria-label="Colour system"><button type="button" data-scale="hsl" aria-pressed="${scale === 'hsl'}">HSL</button><button type="button" data-scale="rgb" aria-pressed="${scale === 'rgb'}">RGB</button></div><button type="button" class="ib" data-do="paintclose" aria-label="Close">${ic('x')}</button></div>
     ${SCALES[scale].map(([n, max, u], i) => `<div class="chan"><label for="ch${i}">${n}</label><input type="range" id="ch${i}" data-ch="${i}" min="0" max="${max}" step="1"><input type="number" data-num="${i}" min="0" max="${max}" aria-label="${n}${u ? ' in ' + (u === '%' ? 'percent' : 'degrees') : ''}"></div>`).join('')}
@@ -565,7 +629,7 @@ const tryPaint = () => painting === 'ground' ? MapView.tryColour(rgbToHex(rgb)) 
 // letting go of a slider saves the colour, as one step you can undo
 function keepPaint() {
   const color = rgbToHex(rgb);
-  if (painting === 'ground') { if (color !== get(BACKGROUND)?.color) save([{ id: BACKGROUND, t: 'set', name: 'Background', color }]); }
+  if (painting === 'ground') { if (color !== get(background())?.color) save([{ id: background(), t: 'set', name: 'Background', color }]); }
   else if (typeof painting === 'string') { const g = get(painting); if (g && (g.color !== color || g.op !== opac)) changeGround(g, { color, op: opac, edge: !!g.edge }); }
   else if (painting) { const l = painting.map(get).filter(o => o && (colourOf(o) !== color || opacityOf(o) !== opac)); setting.set('fill', color); if (l.length) save(l.map(o => ({ ...o, color, op: opac, edge: hasEdge(o) }))); }
   MapView.tryColour(null); MapView.tryFill(null); showPaint();
@@ -590,6 +654,7 @@ $('#selbar').addEventListener('click', e => { const b = e.target.closest('[data-
 for (const ev of ['pointerup', 'pointercancel', 'blur']) addEventListener(ev, () => clearTimeout(stepT), true);
 
 async function duplicate() {
+  if (TagMap.on) return;
   const made = [], picked = []; let land = false;
   for (const o of MapView.sels.map(get)) {
     if (!o) continue; const d = Math.min(o.w, o.h) * .15;
@@ -622,18 +687,20 @@ async function createPlace(s, up, more) {
 }
 // insert a ready-made shape; it keeps its full outline even when it hangs over an island's edge
 async function insertShape(kind) {
+  if (TagMap.on) return newTag(MapView.landShape(kind));
   const s = MapView.landShape(kind), p = await createPlace(s, under(s), { name: '', free: true });
   drawDeck(); toast(`${p.form} inserted`, { undo: true });
 }
 
 Object.assign(MapView.on, {
-  tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); if (o) openPage(o.id); else if (openId) go('map'); },
+  tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); if (o) openPage(o.ref || o.id); else if (openId) go('map'); },
   select: () => { queueMicrotask(followPick); shapesOpen = false; if (MapView.mode === 'arrange' && MapView.sels.length) setting.set('knowsHold', true); drawDeck(); },
   live: () => { const v = MapView.measure(), a = $('#szv'), b = $('#angv'); if (v && a && b) { a.textContent = v.size + '%'; b.textContent = v.angle + '°'; } },
   toast: (m, undo = true) => toast(m, { undo }), deck: () => $('.deck').offsetHeight,
-  ready: () => { if (!setting.get('view')) MapView.showAll(true); },
+  ready: () => { if (!setting.get(TagMap.on ? 'view.tags' : 'view')) MapView.showAll(true); },
   async drawn(s) {
     if (!s) return toast('Draw a closed loop, like a small island');
+    if (TagMap.on) return newTag(s);
     const up = under(s);
     const f = await ask('New place', `<label class="f">Name<input type="text" name="name" required placeholder="${up ? 'Hidden cove' : 'Winter island'}" autocomplete="off"></label>
       <p class="hint">${up ? 'It will be inside ' + esc(nameOf(up)) + '.' : 'It will stand alone.'}</p>`, 'Create');
@@ -646,13 +713,15 @@ const q = $('#q'), hits = $('#hits');
 function search() {
   const words = fold(q.value).split(/\s+/).filter(Boolean); if (!words.length) { hits.hidden = true; return; }
   const props = propsOf('photo'), score = o => fold(o.name).startsWith(words[0]) ? 0 : 1;
-  const l = [...live('place').filter(o => matches(S.objs, propsOf('place'), { ...o, parent: null }, words)), ...live('photo').filter(o => matches(S.objs, props, o, words))].sort((a, b) => score(a) - score(b)).slice(0, 8);
-  hits.innerHTML = l.length ? l.map(o => `<li><button type="button" class="hit" data-find="${o.id}">${o.t === 'photo' ? thumb(o) : swatch(o)}<span><b>${esc(nameOf(o))}</b><small>${o.t === 'place' ? 'Place' : isPlaced(o) ? esc(chain(S.objs, o).map(nameOf).join(' › ') || 'Not on a place') : 'Inbox'}</small></span></button></li>`).join('') : '<li class="hint" style="padding:10px">Nothing found</li>';
+  const l = TagMap.on ? [...TagMap.lands().filter(o => words.every(w => o.tag.includes(w))), ...live('photo').filter(o => (o.tags || []).length && matches(S.objs, props, o, words))].slice(0, 8) : [...live('place').filter(o => matches(S.objs, propsOf('place'), { ...o, parent: null }, words)), ...live('photo').filter(o => matches(S.objs, props, o, words))].sort((a, b) => score(a) - score(b)).slice(0, 8);
+  hits.innerHTML = l.length ? l.map(o => `<li><button type="button" class="hit" data-find="${o.id}">${o.t === 'photo' ? thumb(o) : swatch(o)}<span><b>${esc(nameOf(o))}</b><small>${o.tag ? 'Tag' : o.t === 'place' ? 'Place' : TagMap.on ? esc(o.tags.join(', ')) : isPlaced(o) ? esc(chain(S.objs, o).map(nameOf).join(' › ') || 'Not on a place') : 'Inbox'}</small></span></button></li>`).join('') : '<li class="hint" style="padding:10px">Nothing found</li>';
   hits.hidden = false; hydrate(hits);
 }
 q.addEventListener('input', search); q.addEventListener('focus', search);
 q.addEventListener('keydown', e => { if (e.key === 'Enter') $('.hit', hits)?.click(); if (e.key === 'Escape') { q.value = ''; hits.hidden = true; } });
-const locate = o => { MapView.show([o], o.t === 'photo' ? .42 : .8); };
+const locate = o => { // on the tag map, show every island the picture is on
+  const l = TagMap.on && !o.tag ? TagMap.of(o.id) : [o]; if (l.length) MapView.show(l, o.t !== 'photo' ? .8 : l.length > 1 ? .6 : .42);
+};
 
 // ---- sync and data ------------------------------------------------------------
 let installer = null;
@@ -736,14 +805,16 @@ const DO = {
   register: () => { const o = get(openId); return registerGround(o, [o.id]); }, regupdate: () => { const o = get(openId); return changeGround(get(o.gid), lookOf(o)); },
   regpaint: () => { const l = Array.isArray(painting) ? painting : [], p = get(l[0]); return registerGround({ color: rgbToHex(rgb), op: opac, edge: p ? hasEdge(p) : false }, l); }, delete: deleteOpen, light: lightbox,
   locate: () => { const o = get(openId), small = innerWidth <= 820; go('map', small ? null : o.id); requestAnimationFrame(() => requestAnimationFrame(() => locate(o))); },
-  arrangeit: () => { const o = get(openId); go('map', wide() ? o.id : null); setTimeout(() => { MapView.setMode('arrange'); MapView.select(o.id); drawDeck(); MapView.show([o], o.t === 'photo' ? .4 : .7); }, 60); },
+  arrangeit: () => { const o = get(openId); go('map', wide() ? o.id : null); setTimeout(() => { const v = TagMap.on && !o.tag ? TagMap.of(o.id)[0] : o; if (!v) return; MapView.setMode('arrange'); MapView.select(v.id); drawDeck(); MapView.show([v], o.t === 'photo' ? .4 : .7); }, 60); },
+  tagsel: () => { MapView.flush(); return tagSel(); },
+  tidytags: async () => { await save(TagMap.lands().map(o => S.objs.get(o.id)).filter(o => o && !o.del).map(o => ({ ...o, x: null, y: null, r: 0, auto: true }))); await TagMap.settle(); MapView.showAll(); toast('Islands arranged', { undo: true }); },
   straight: () => { const o = get(openId), a = o.ar || 1, k = Math.sqrt(o.w * o.h / a); patch(o.id, { r: 0, w: k * a, h: k }); },
   newprop: () => newProp(get(openId).t),
   pick: () => { picking = !picking; picked.clear(); drawLibrary(); }, more: () => { limit += 300; drawLibrary(); },
   tray: () => { trayOpen = !trayOpen; drawDeck(); }, placeall: () => placeHere(live('photo').filter(o => !isPlaced(o)).map(o => o.id)),
   shapes: () => { shapesOpen = !shapesOpen; drawDeck(); },
   paint: () => { if (painting === 'ground') painting = false; else openPaint('ground'); drawDeck(); }, paintclose: () => { painting = false; drawDeck(); },
-  paintreset: async () => { if (get(BACKGROUND)) await removeObjects([BACKGROUND]); MapView.tryColour(null); readColour(); showPaint(); },
+  paintreset: async () => { if (get(background())) await removeObjects([background()]); MapView.tryColour(null); readColour(); showPaint(); },
   colour: () => { openPaint(MapView.sels); drawDeck(); MapView.reveal(); },
   colourit: () => { const o = get(openId); go('map', wide() ? o.id : null); setTimeout(() => { MapView.hold(o.id); openPaint([o.id]); drawDeck(); MapView.show([o], .8); }, 60); },
   nameit: async () => {
@@ -757,8 +828,8 @@ const DO = {
   typeangle: async () => { const v = MapView.measure(), f = await ask('Angle', `<label class="f">In degrees, clockwise<input type="number" name="v" step="any" required value="${v.angle}"></label>`, 'Turn'); if (f && f.get('v') !== '') MapView.setAngle(+f.get('v')); },
   fliph: () => MapView.flip(true), flipv: () => MapView.flip(false), dup: () => { MapView.flush(); duplicate(); },
   lock: () => { const on = !MapView.locked; return patchSel(() => ({ lock: on })); },
-  front: () => { let z = Math.max(...[...live('photo'), ...live('place')].map(q => q.z || 0)); return patchSel(() => ({ z: ++z })); },
-  behind: () => { let z = Math.min(...[...live('photo'), ...live('place')].map(q => q.z || 0)); return patchSel(() => ({ z: --z })); },
+  front: () => { let z = Math.max(...[...liveOn('photo'), ...liveOn('place')].map(q => q.z || 0)); return patchSel(() => ({ z: ++z })); },
+  behind: () => { let z = Math.min(...[...liveOn('photo'), ...liveOn('place')].map(q => q.z || 0)); return patchSel(() => ({ z: --z })); },
   delsel: async () => {
     const ids = MapView.sels; if (!ids.length) return;
     if (ids[0].startsWith('N:')) { const p = get(ids[0].slice(2)); MapView.setMode('explore'); await save([{ ...p, nn: true }]); return toast(`The name of ${nameOf(p)} is hidden`, { undo: true }); }
@@ -774,12 +845,16 @@ document.addEventListener('click', e => {
   const d = b.dataset;
   if (d.do) return DO[d.do]();
   if (d.mode) { trayOpen = false; shapesOpen = false; if (openId && innerWidth <= 820) go('map'); MapView.setMode(MapView.mode === d.mode && d.mode !== 'explore' ? 'explore' : d.mode); return drawDeck(); }
+  if (d.which) { const o = openId && get(openId); location.hash = (d.which === 'tags' ? '#tags' : '#map') + (o && o.t === 'photo' && wide() ? '/' + o.id : ''); return; }
+  if (d.gotag) { const id = d.gotag, pic = wide() && openId ? '/' + openId : ''; location.hash = '#tags' + pic; return void setTimeout(() => MapView.show([get(id)], .8), 80); }
+  if (d.spot) { MapView.hold(d.spot); return MapView.show([get(d.spot)], .3); }
+  if (d.tagfolder != null) { onTags = [d.tagfolder]; limit = 180; return go('library', null, 'all'); }
   if (d.tool) return MapView.setTool(d.tool);
   if (d.land) return MapView.mode === 'shape' ? MapView.becomeShape(d.land) : insertShape(d.land);
   if (d.see) { const o = get(d.see); pin(wide()); MapView.setMode('explore'); go('map', o.id); return void requestAnimationFrame(() => locate(o)); }
   if (d.groundEdit) return editGround(d.groundEdit);
   if (d.ground && b.closest('#panel')) return wearGround(d.ground, [openId]);
-  if (d.find) { hits.hidden = true; q.value = ''; const o = get(d.find); if (isPlaced(o)) { if (innerWidth > 820) openPage(o.id); requestAnimationFrame(() => requestAnimationFrame(() => locate(o))); } else openPage(o.id); return; }
+  if (d.find) { hits.hidden = true; q.value = ''; const o = get(d.find); if (TagMap.on || isPlaced(o)) { if (innerWidth > 820) openPage(o.id); requestAnimationFrame(() => requestAnimationFrame(() => locate(o))); } else openPage(o.id); return; }
   if (d.go) { if (b.closest('#selbar')) MapView.setMode('explore'); return openPage(d.go); }
   if (d.folder) { limit = 180; return go('library', null, d.folder); }
   if (d.drop) return placeHere([d.drop]);
