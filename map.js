@@ -64,9 +64,15 @@ const Pics = {
   drop(id) { for (const m of [this.micro, this.thumb, this.full]) m.delete(id); this.failed.delete(id); this.failed.delete(id + 'full'); },
   want(id, big) {
     const key = id + (big ? 'full' : '');
-    if (this.busy.has(key) || this.failed.has(key) || !S.have.has(id) || this.busy.size > 8) return;
+    const link = !S.have.has(id) && linkOf(S.objs.get(id)); // shown from its website: see "from a URL" in app.js
+    if (this.busy.has(key) || this.failed.has(key) || !(S.have.has(id) || link) || this.busy.size > 8) return;
     this.busy.add(key);
     (async () => {
+      if (link) {
+        const img = await loadUrl(link), small = max => { const c = document.createElement('canvas'), k = Math.min(1, max / Math.max(img.width, img.height)); c.width = Math.max(1, img.width * k); c.height = Math.max(1, img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); return c; };
+        if (big) this.full.set(id, img); else { this.thumb.set(id, small(360)); this.micro.set(id, small(56)); }
+        return;
+      }
       const row = await dbGet('img', id);
       const blob = big ? row.full : row.thumb;
       const img = blob.type === 'image/svg+xml' ? await loadImg(blob) : await createImageBitmap(blob);
@@ -86,6 +92,11 @@ const Pics = {
     return this.micro.get(id);
   }
 };
+const linkOf = o => /^https?:\/\//i.test(o?.link || '') ? o.link : null;
+function loadUrl(url, ms = 25000) {
+  return new Promise((ok, no) => { const i = new Image(), t = setTimeout(() => { i.src = ''; no(new Error('slow')); }, ms); i.referrerPolicy = 'no-referrer'; i.onload = () => { clearTimeout(t); ok(i); }; i.onerror = () => { clearTimeout(t); no(new Error('no picture')); }; i.src = url; });
+}
+addEventListener('online', () => { Pics.failed.clear(); MapView.redraw(); }); // try again when the internet is back
 function loadImg(blob) {
   return new Promise((ok, no) => { const u = URL.createObjectURL(blob), i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = u; });
 }

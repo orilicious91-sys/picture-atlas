@@ -233,6 +233,9 @@ dialog label.f{display:grid;gap:5px;font-weight:600;font-size:15px}dialog label.
 .start{display:grid;gap:10px}
 .start button{display:flex;gap:14px;align-items:center;text-align:start;border:1px solid var(--line);border-radius:14px;padding:14px;background:var(--bg)}
 .start button:hover{border-color:var(--sea2)}
+.start .sw{display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)}
+.urls{margin:0;max-height:38dvh;overflow:auto}.urls .sw{display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)}
+dialog textarea{overflow-wrap:anywhere;resize:vertical}
 .start b{display:block}.start small{color:var(--mut);font-size:14px}
 .light{width:100vw;height:100dvh;max-width:none;max-height:none;border-radius:0;background:rgb(3 12 18/.96);padding:0}
 .light[open]{display:grid;place-items:center}

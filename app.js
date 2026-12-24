@@ -23,24 +23,25 @@ function ask(title, body, ok = 'Save', { danger, onopen, bare } = {}) {
     const d = $('#dlg');
     d.innerHTML = `<form method="dialog"><h2>${title}</h2>${body}${bare ? '' : `<div class="btns"><button class="btn" value="no" formnovalidate>Cancel</button><button class="btn ${danger ? 'hot' : 'pri'}" value="ok" data-ok>${ok}</button></div>`}</form>`;
     d.returnValue = '';
-    d.onclose = () => done(d.returnValue && d.returnValue !== 'no' ? Object.assign(new FormData($('form', d)), { choice: d.returnValue }) : null);
+    // d.open: the closing signal of the window before this one can arrive late, and is not about this one
+    d.onclose = () => d.open || done(d.returnValue && d.returnValue !== 'no' ? Object.assign(new FormData($('form', d)), { choice: d.returnValue }) : null);
     d.onclick = e => { if (e.target === d) d.close('no'); };
     // Enter should mean the main button, not Cancel
     $('form', d).onkeydown = e => { if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); $('[data-ok]', d)?.click(); } };
     if (d.open) d.close(); d.showModal(); onopen && onopen(d);
-    const f = $('input[type=text],input:not([type])', d); if (f && matchMedia('(pointer:fine)').matches) f.focus();
+    const f = $('[name=urls],input[type=text],input:not([type])', d); if (f && matchMedia('(pointer:fine)').matches) f.focus();
   });
 }
 
 // small pictures in lists: the file is fetched from storage when it scrolls into view
 const urls = new Map();
 async function thumbUrl(id) {
-  if (!urls.has(id)) { if (!S.have.has(id)) return null; const p = dbGet('img', id).then(r => r ? URL.createObjectURL(r.thumb) : null); urls.set(id, p); }
+  if (!urls.has(id)) { if (!S.have.has(id)) return linkOf(S.objs.get(id)); const p = dbGet('img', id).then(r => r ? URL.createObjectURL(r.thumb) : null); urls.set(id, p); }
   return urls.get(id);
 }
 const seen = new IntersectionObserver(es => es.forEach(async e => { if (!e.isIntersecting) return; seen.unobserve(e.target); const u = await thumbUrl(e.target.dataset.th); if (u) e.target.src = u; }), { rootMargin: '300px' });
 const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
-const thumb = o => `<img class="th" src="${BLANK}" alt="" data-th="${o.id}" style="background:${/^#[0-9a-f]{6}$/.test(o.col || '') ? o.col : 'var(--soft)'}">`;
+const thumb = o => `<img class="th" src="${BLANK}" alt="" referrerpolicy="no-referrer" data-th="${o.id}" style="background:${/^#[0-9a-f]{6}$/.test(o.col || '') ? o.col : 'var(--soft)'}">`;
 const hydrate = root => $$('[data-th]', root).forEach(i => seen.observe(i));
 
 // ---- places in lists ---------------------------------------------------
@@ -96,24 +97,93 @@ async function addFiles(files, dest) {
   if (!files.length) return toast('No pictures in there');
   if (dest === undefined) dest = currentPlace();
   const prev = files.slice(0, 14).map(f => URL.createObjectURL(f));
-  const f = await ask(`Add ${plural(files.length, 'picture')}`, `
-    <div class="pre">${prev.map(u => `<img class="th" src="${u}" alt="">`).join('')}</div>
-    <label class="f">Where<select name="place">${placeOptions(dest, new Set(), '<option value="">Inbox, I will place them later</option>')}</select></label>
-    <label class="f">Tags for all of them<input name="tags" list="tags" placeholder="beach, golden hour" autocomplete="off" value="${esc(currentTag())}"></label>${tagList()}`, 'Add');
+  const f = await ask(`Add ${plural(files.length, 'picture')}`, `<div class="pre">${prev.map(u => `<img class="th" src="${u}" alt="">`).join('')}</div>${whereAndTags(dest)}`, 'Add');
   prev.forEach(URL.revokeObjectURL);
-  if (!f) return;
-  const tags = parseTags(f.get('tags')), place = f.get('place') || null, known = new Set(live('photo').map(o => o.hash).filter(Boolean)), made = [];
-  let twice = 0, bad = 0, full = false;
-  for (const [i, file] of files.entries()) {
-    if (files.length > 2) toast(`Adding ${i + 1} of ${files.length}`);
+  if (f) await addItems(files.map(file => ({ file })), f);
+}
+const whereAndTags = dest => `<label class="f">Where<select name="place">${placeOptions(dest, new Set(), '<option value="">Inbox, I will place them later</option>')}</select></label>
+    <label class="f">Tags for all of them<input name="tags" list="tags" placeholder="beach, golden hour" autocomplete="off" value="${esc(currentTag())}"></label>${tagList()}`;
+
+// The two ways to add: a file from this device, or the address of a picture online.
+async function addPictures() {
+  const f = await ask('Add pictures', `<div class="start">
+    <button type="button" data-upload><span class="sw">${ic('upload')}</span><span><b>Upload</b><small>Choose pictures from this device.</small></span></button>
+    <button value="url"><span class="sw">${ic('link')}</span><span><b>Use a URL</b><small>Paste the address of a picture on the internet.</small></span></button></div>
+    <div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true, onopen: d => { d.querySelector('[data-upload]').onclick = () => { d.close('no'); const i = $('#files'); i.value = ''; i.click(); }; } });
+  if (f?.choice === 'url') await addUrls();
+}
+
+// ---- adding from a URL ----------------------------------------------------
+// The app first asks the website for the file and keeps its own copy, exactly
+// like an uploaded picture. Some websites refuse that to other pages, but still
+// allow the picture to be shown. Then the object keeps only the address (o.link).
+function findUrls(text) {
+  const found = text.match(/data:image\/[^\s"']+|https?:\/\/[^\s<>"]+|(?:[\w-]+\.)+[a-z]{2,}\/[^\s<>"]+/gi) || [];
+  return [...new Set(found.map(u => {
+    if (/^data:/i.test(u)) return u;
     try {
+      let x = new URL(/^https?:/i.test(u) ? u.replace(/[,;]+$/, '') : 'https://' + u);
+      const inside = /(^|\.)google\.[a-z.]+$/.test(x.hostname) && x.pathname === '/imgres' && x.searchParams.get('imgurl'); if (inside) x = new URL(inside); // a Google Images result holds the real address
+      if (x.protocol === 'http:' && location.protocol === 'https:') x.protocol = 'https:';
+      return /^https?:$/.test(x.protocol) ? x.href : null;
+    } catch (_) { return null; }
+  }).filter(Boolean))].slice(0, 40);
+}
+const siteOf = url => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch (_) { return ''; } };
+function nameFromUrl(url) {
+  if (/^data:/i.test(url)) return 'Picture';
+  let n = new URL(url).pathname.split('/').filter(Boolean).pop() || ''; try { n = decodeURIComponent(n); } catch (_) { }
+  n = n.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[-_+]+/g, ' ').trim();
+  return n.length < 3 || n.length > 80 || !/[a-z\u00c0-\uffff]{3}/i.test(n) || /[0-9a-f]{10,}|\d{7,}/i.test(n) ? `Picture from ${siteOf(url)}` : n; // codes make poor names
+}
+async function lookAt(url) {
+  const name = nameFromUrl(url), data = /^data:/i.test(url), ext = data ? '' : new URL(url).pathname.split('.').pop().toLowerCase();
+  try {
+    const r = await fetch(url, data ? {} : { mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'reload', signal: AbortSignal.timeout(25000) });
+    if (r.ok) {
+      const b = await r.blob(), said = b.type.split(';')[0]; if (/html/.test(said)) return { bad: 'page' };
+      const file = new File([b], name, { type: /^image\//.test(said) ? said : MIME[ext] || 'image/jpeg' }), img = file.type === 'image/svg+xml' ? await loadImg(file) : await createImageBitmap(file);
+      const got = { file, name, w: img.width, h: img.height, src: data ? undefined : url, show: URL.createObjectURL(file) }; img.close && img.close(); return got;
+    }
+  } catch (_) { }
+  if (!data) try { const i = await loadUrl(url); return { link: url, name, w: i.naturalWidth || 1000, h: i.naturalHeight || 1000, show: url }; } catch (_) { }
+  return { bad: navigator.onLine ? 'none' : 'offline' };
+}
+async function addUrls(start = '', dest = currentPlace()) {
+  const seenUrls = new Map(); let now = [], timer;
+  const f = await ask('Add from a URL', `<label class="f">Address of the picture<textarea name="urls" rows="3" placeholder="https://…" autocapitalize="off" autocomplete="off" spellcheck="false">${esc(start)}</textarea></label>
+    <p class="hint" id="urlhelp">For several pictures, put each address on its own line. To get an address, hold your finger on a picture (or right-click it) and copy the image address.</p><ul class="binlist urls" id="urllist" aria-live="polite" hidden></ul>${whereAndTags(dest)}`, 'Add', { onopen(d) {
+    const box = $('[name=urls]', d), list = $('#urllist', d), ok = $('[data-ok]', d);
+    const paint = () => {
+      if (!list.isConnected) return;
+      const got = now.map(u => seenUrls.get(u)); ok.disabled = !got.some(g => g.done && !g.bad) || got.some(g => !g.done);
+      $('#urlhelp', d).hidden = now.length > 0; list.hidden = !now.length && !box.value.trim();
+      list.innerHTML = now.map((u, i) => { const g = got[i]; return `<li class="binrow">${g.show ? `<img class="th" src="${esc(g.show)}" alt="" referrerpolicy="no-referrer">` : `<span class="sw">${ic(g.done ? 'x' : 'image')}</span>`}<span class="bt"><b>${esc(g.done && !g.bad ? g.name : /^data:/i.test(u) ? 'Picture' : siteOf(u))}</b><small>${!g.done ? 'Looking for the picture…' : g.bad === 'page' ? 'This address opens a web page, not a picture. Copy the address of the picture itself.' : g.bad === 'offline' ? 'You are offline.' : g.bad ? 'No picture found here. If it opens a web page, copy the address of the picture itself.' : g.link ? `${g.w} × ${g.h} px. This website does not allow a copy, so the picture will be shown from there. It needs internet, and disappears if the website removes it.` : `${g.w} × ${g.h} px. A copy will be kept in your atlas.`}</small></span></li>`; }).join('') || '<li class="hint">That is not an address yet.</li>';
+    };
+    const look = () => { now = findUrls(box.value); for (const u of now) if (!seenUrls.has(u)) { seenUrls.set(u, {}); lookAt(u).then(g => { seenUrls.set(u, { ...g, done: true }); paint(); }); } paint(); };
+    box.oninput = () => { ok.disabled = true; clearTimeout(timer); timer = setTimeout(look, 350); }; look(); box.focus();
+  } });
+  clearTimeout(timer);
+  if (f) await addItems(now.map(u => seenUrls.get(u)).filter(g => g.done && !g.bad), f);
+  for (const g of seenUrls.values()) if (g.file) URL.revokeObjectURL(g.show);
+}
+
+// both ways end here
+async function addItems(items, f) {
+  const tags = parseTags(f.get('tags')), place = f.get('place') || null, known = new Set(live('photo').flatMap(o => [o.hash, o.link]).filter(Boolean)), made = [];
+  let twice = 0, bad = 0, full = false;
+  const object = (id, i, more) => ({ id, t: 'photo', parent: null, x: null, y: null, w: 0, h: 0, r: 0, z: 0, shape: 'round', fit: 'stretch', tags, props: {}, note: '', added: Date.now() + i, ...more });
+  for (const [i, { file, link, name, src, w, h }] of items.entries()) {
+    if (items.length > 2) toast(`Adding ${i + 1} of ${items.length}`);
+    try {
+      if (link) { if (known.has(link)) { twice++; continue; } known.add(link); made.push(object(newId('P', S.objs), i, { name, link, iw: w, ih: h, ar: w / h })); continue; }
       const hash = await fingerprint(file);
       if (hash && known.has(hash)) { twice++; continue; }
       const { full: big, thumb: th, bytes, ...info } = await readPicture(file), id = newId('P', S.objs);
       await putImage(id, big, th);
       if (hash) known.add(hash);
-      made.push({ id, t: 'photo', name: (file.name || 'Picture').replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim() || 'Picture', parent: null, x: null, y: null, w: 0, h: 0, r: 0, z: 0, shape: 'round', fit: 'stretch', tags, props: {}, note: '', added: Date.now() + i, hash, bytes, ...info });
-    } catch (e) { if (e?.name === 'QuotaExceededError') { full = true; break; } console.warn(file.name, e); bad++; }
+      made.push(object(id, i, { name: name || (file.name || 'Picture').replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim() || 'Picture', hash, bytes, ...(src ? { src } : {}), ...info }));
+    } catch (e) { if (e?.name === 'QuotaExceededError') { full = true; break; } console.warn(name || file?.name, e); bad++; }
   }
   if (made.length) {
     if (place) { // work out the spots first, then save once, so Undo takes one step
@@ -267,7 +337,7 @@ function drawPanel() {
     <button type="button" class="ib" data-do="delete" aria-label="Delete">${ic('trash-2')}</button>
   </div>
   <div class="pbody">
-    ${photo ? `<button type="button" class="big" data-do="light" aria-label="Full size"><img alt="" id="bigimg" ${S.have.has(o.id) ? '' : 'hidden'}>${S.have.has(o.id) ? '' : '<div class="wait">This picture is still on its way from your other device.</div>'}</button>`
+    ${photo ? `<button type="button" class="big" data-do="light" aria-label="Full size"><img alt="" id="bigimg" referrerpolicy="no-referrer" ${S.have.has(o.id) || linkOf(o) ? '' : 'hidden'}>${S.have.has(o.id) || linkOf(o) ? '' : '<div class="wait">This picture is still on its way from your other device.</div>'}</button>`
       : `<button type="button" class="ground" data-do="colourit" style="--k:${colourOf(o)}" aria-label="Change the colour"><span>${ic('palette', 17)}Change the colour</span></button>`}
     <div><textarea class="title" data-f="name" rows="1" aria-label="Name" placeholder="${photo ? 'Name' : tag ? 'Name of the tag' : 'Name this place'}">${esc(o.name)}</textarea><nav class="crumbs" aria-label="Where it is">${crumbs}</nav></div>
     ${photo ? '' : `<div class="sec"><h3>My grounds</h3><div class="kinds">${groundButtons(o)}<button type="button" data-do="register">${ic('bookmark-plus', 22)}<span>Register this ground</span></button></div>${get(o.gid) && !sameLook(o, get(o.gid)) ? `<button type="button" class="btn sm" style="margin-top:8px" data-do="regupdate">${ic('refresh-cw', 17)}Save these changes to ${esc(get(o.gid).name)}</button>` : ''}</div>`}
@@ -296,16 +366,18 @@ function drawPanel() {
       <div class="acts"><button type="button" class="btn sm warn" data-do="delete">${ic('trash-2', 17)}Delete this ${tag ? 'tag' : 'place'}</button></div>`}
     ${inside.length ? `<div class="sec"><h3>${photo ? 'Also on ' + esc(nameOf(get(o.parent))) : plural(inside.length, 'picture') + ' here'}</h3><div class="minis">${inside.slice(0, 12).map(q => `<button type="button" data-go="${q.id}" aria-label="${esc(nameOf(q))}">${thumb(q)}</button>`).join('')}</div>
       <button type="button" class="btn sm" style="margin-top:8px" ${tag ? `data-tagfolder="${esc(o.tag)}"` : `data-folder="${photo ? o.parent : o.id}"`}>${ic('folder', 17)}Open as a folder</button></div>` : ''}
-    <p class="hint" ${tag ? 'hidden' : ''}>Added ${new Date(o.added > 1 ? o.added : Date.now()).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}${photo && o.iw ? `. ${o.iw} × ${o.ih} px${o.bytes ? ', ' + size(o.bytes) : ''}` : ''}</p>
+    <p class="hint" ${tag ? 'hidden' : ''}>Added ${new Date(o.added > 1 ? o.added : Date.now()).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}${photo && o.iw ? `. ${o.iw} × ${o.ih} px${o.bytes ? ', ' + size(o.bytes) : ''}` : ''}${photo && /^https?:/i.test(o.link || o.src || '') ? `. ${o.link && !S.have.has(o.id) ? 'Shown from' : 'From'} <a href="${esc(o.link || o.src)}" target="_blank" rel="noopener noreferrer">${esc(siteOf(o.link || o.src))}</a>` : ''}</p>
   </div>`;
   el.hidden = false; hydrate(el); drawShapeIcons(el); fitTitle();
-  if (photo && S.have.has(o.id)) showBig(o.id);
+  if (photo && (S.have.has(o.id) || linkOf(o))) showBig(o.id);
   panelFor = o.id; el.scrollTop = top;
 }
 const fitTitle = () => { const t = $('.title'); if (t && !CSS.supports('field-sizing', 'content')) { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; } };
 let bigFor = null, bigUrl = null;
 async function showBig(id) {
-  if (bigFor !== id) { const row = await dbGet('img', id); if (openId !== id || !row) return; if (bigUrl) URL.revokeObjectURL(bigUrl); bigUrl = URL.createObjectURL(row.full); bigFor = id; }
+  const link = !S.have.has(id) && linkOf(get(id));
+  if (link) { if (bigUrl && bigFor !== id) URL.revokeObjectURL(bigUrl); bigUrl = link; bigFor = id; const i = $('#bigimg'); if (i) i.onerror = () => { i.hidden = true; if (!i.nextSibling) i.insertAdjacentHTML('afterend', `<div class="wait">${esc(siteOf(link))} is not showing this picture right now. It needs internet, or the website removed it.</div>`); }; }
+  else if (bigFor !== id) { const row = await dbGet('img', id); if (openId !== id || !row) return; if (bigUrl) URL.revokeObjectURL(bigUrl); bigUrl = URL.createObjectURL(row.full); bigFor = id; }
   const i = $('#bigimg'); if (i) i.src = bigUrl;
 }
 const landButtons = now => `<div class="lands">${Object.entries(LANDS).map(([k, [n]]) => `<button type="button" data-land="${k}" aria-label="${n}" title="${n}" ${now ? `aria-pressed="${now === n}"` : ''}><canvas width="60" height="60" style="width:30px;height:30px" data-draw="${k}"></canvas></button>`).join('')}</div>`;
@@ -448,7 +520,7 @@ async function tagSel() { // give the picked-up pictures one more tag: they appe
 
 function lightbox() {
   const d = $('#light'); if (!bigUrl || bigFor !== openId) return; const o = get(openId);
-  d.innerHTML = `<img src="${bigUrl}" alt="${esc(nameOf(o))}"><div class="tb"><a class="ib" href="${bigUrl}" download="${slug(nameOf(o))}.${o.ext || 'jpg'}" aria-label="Save this picture">${ic('download')}</a><button type="button" class="ib" aria-label="Close" data-x>${ic('x')}</button></div>`;
+  d.innerHTML = `<img src="${esc(bigUrl)}" alt="${esc(nameOf(o))}" referrerpolicy="no-referrer"><div class="tb"><a class="ib" href="${esc(bigUrl)}" ${bigUrl.startsWith('blob:') ? '' : 'target="_blank" rel="noopener noreferrer"'} download="${slug(nameOf(o))}.${o.ext || 'jpg'}" aria-label="Save this picture">${ic('download')}</a><button type="button" class="ib" aria-label="Close" data-x>${ic('x')}</button></div>`;
   d.onclick = e => { if (!e.target.closest('a')) d.close(); }; d.showModal();
 }
 
@@ -510,7 +582,7 @@ function drawLibrary() {
       <select id="lsort" aria-label="Sort">${Object.entries({ new: 'Newest first', old: 'Oldest first', name: 'By name', date: 'By date taken' }).map(([k, v]) => `<option value="${k}" ${sort === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
       ${props.length ? `<select id="lfilt" aria-label="Filter by property"><option value="">Any property</option>${fopts}</select>` : ''}</div>
     ${tags.length ? `<div class="tagrow">${tags.slice(0, 40).map(({ t, n }) => `<button type="button" class="tagb" data-tag="${esc(fold(t))}" aria-pressed="${onTags.includes(fold(t))}">${esc(t)}<small>${n}</small></button>`).join('')}</div>` : ''}
-    ${!list.length ? `<div class="empty">${pics.length ? '<p>Nothing matches here.</p>' : '<p>No pictures yet. Add some from your device, or drop them anywhere in this window.</p>'}${pics.length ? '' : `<button type="button" class="btn hot" data-do="add">${ic('image-plus')}Add pictures</button>`}</div>`
+    ${!list.length ? `<div class="empty">${pics.length ? '<p>Nothing matches here.</p>' : '<p>No pictures yet. Upload some, use a URL, or drop them anywhere in this window.</p>'}${pics.length ? '' : `<button type="button" class="btn hot" data-do="add">${ic('image-plus')}Add pictures</button>`}</div>`
       : look === 'grid' ? `<div class="grid">${shown.map(o => `<button type="button" class="card" data-pic="${o.id}" ${mark(o)}>${thumb(o)}${picking ? `<span class="tick">${ic('check', 17)}</span>` : ''}<b>${esc(nameOf(o))}</b><small>${esc((o.tags || []).join(', ') || where(o))}</small></button>`).join('')}</div>`
       : `<div class="tw"><table><thead><tr><th></th><th>Name</th><th>ID</th><th>Place</th><th>Tags</th><th>Date</th>${props.map(p => `<th>${esc(p.name)}</th>`).join('')}</tr></thead><tbody>${shown.map(o => `<tr data-pic="${o.id}" tabindex="0" ${picking ? `aria-selected="${picked.has(o.id)}"` : mark(o)}><td>${thumb(o)}</td><td><b>${esc(nameOf(o))}</b></td><td>${o.id}</td><td>${esc(where(o))}</td><td>${esc((o.tags || []).join(', '))}</td><td>${o.date ? fmtDate(o.date) : ''}</td>${props.map(p => `<td>${esc(showValue(p, (o.props || {})[p.id]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`}
     ${list.length > limit ? `<div class="empty"><button type="button" class="btn" data-do="more">Show more</button></div>` : ''}
@@ -680,8 +752,8 @@ async function duplicate() {
   for (const o of MapView.sels.map(get)) {
     if (!o) continue; const d = Math.min(o.w, o.h) * .15;
     if (o.t === 'photo') {
-      const id = newId('P', S.objs), row = await dbGet('img', o.id); if (!row) continue;
-      await putImage(id, row.full, row.thumb); made.push({ ...o, id, x: o.x + d, y: o.y + d, z: topZ(), added: Date.now(), lock: false }); picked.push(id);
+      const id = newId('P', S.objs), row = await dbGet('img', o.id); if (!row && !linkOf(o)) continue;
+      if (row) await putImage(id, row.full, row.thumb); made.push({ ...o, id, x: o.x + d, y: o.y + d, z: topZ(), added: Date.now(), lock: false }); picked.push(id);
     } else { // a place, with the smaller places on it
       land = true; const ids = new Map(), all = [o, ...descendants(S.objs, o.id).filter(k => k.t === 'place')]; for (const k of all) ids.set(k.id, newId('L', S.objs));
       for (const k of all) made.push({ ...k, id: ids.get(k.id), parent: k === o ? o.parent : ids.get(k.parent), x: k.x + d, y: k.y + d, z: (k.z || 0) + 1, added: Date.now(), lock: false }); picked.push(ids.get(o.id));
@@ -826,7 +898,7 @@ async function restore(file) {
 // ---- one place for all the buttons -------------------------------------------------
 const DO = {
   trash: () => MapView.mode === 'arrange' && MapView.sels.length ? DO.delsel() : (limit = 180, go('library', null, 'trash')), emptybin: () => deleteForever(null),
-  add: () => { const f = $('#files'); f.value = ''; f.click(); },
+  add: addPictures,
   undo: async () => { MapView.flush(); $('#toast').hidden = true; if (await undoLast()) toast('Undone'); if (painting) { readColour(); showPaint(); } },
   reload: () => location.reload(), fit: () => MapView.showAll(), zin: () => MapView.zoom(1.7), zout: () => MapView.zoom(1 / 1.7),
   close: () => { pin(false); go(view, null, folder); }, panel: togglePanel, overview: showList,
@@ -900,7 +972,9 @@ addEventListener('keydown', e => { if (e.key === 'Tab') document.body.classList.
 addEventListener('pointerdown', () => document.body.classList.remove('keys'), true);
 $('#files').onchange = e => addFiles(e.target.files);
 $('#zipfile').onchange = e => e.target.files[0] && restore(e.target.files[0]);
-addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])]; if (f.length && !e.target.closest?.('dialog')) { e.preventDefault(); addFiles(f.map((x, i) => x.name === 'image.png' ? new File([x], 'Pasted picture.png', { type: x.type }) : x)); } });
+addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])], t = e.clipboardData?.getData('text/plain') || '';
+  if (!f.length && /^\s*(https?:\/\/|data:image\/)\S+\s*$/i.test(t) && !e.target.closest?.('dialog,input,textarea') && !$('dialog[open]')) { e.preventDefault(); return void addUrls(t.trim()); }
+  if (f.length && !e.target.closest?.('dialog')) { e.preventDefault(); addFiles(f.map((x, i) => x.name === 'image.png' ? new File([x], 'Pasted picture.png', { type: x.type }) : x)); } });
 addEventListener('dragover', e => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); $('main').classList.add('drop'); } });
 addEventListener('dragleave', e => { if (!e.relatedTarget) $('main').classList.remove('drop'); });
 addEventListener('drop', e => { e.preventDefault(); $('main').classList.remove('drop'); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
@@ -925,8 +999,8 @@ async function welcome() {
 }
 async function fromShare() { // pictures that arrived through Android's Share menu
   const m = /[?&]shared=(\d+)/.exec(location.search); if (!m) return;
-  history.replaceState(null, '', location.pathname + '#map');
-  const files = await dbAll('shared'); if (!files.length) return toast('That app shared a link, not a picture. Save the picture first, then share it from your gallery.');
+  const link = new URLSearchParams(location.search).get('link'); history.replaceState(null, '', location.pathname + '#map');
+  const files = await dbAll('shared'); if (!files.length) return findUrls(link || '').length ? addUrls(findUrls(link).join('\n'), '') : toast('No picture arrived. Save it first, then share it from your gallery.');
   await dbDo('shared', 'readwrite', s => s.clear()); await addFiles(files, '');
 }
 

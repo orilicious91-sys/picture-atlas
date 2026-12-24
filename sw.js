@@ -33,9 +33,10 @@ addEventListener('fetch', e => {
 });
 
 async function received(req) {
-  let n = 0;
+  let n = 0, link = '';
   try {
-    const files = (await req.formData()).getAll('pictures').filter(f => f instanceof File && f.size);
+    const form = await req.formData(), files = form.getAll('pictures').filter(f => f instanceof File && f.size);
+    if (!files.length) link = [form.get('url'), form.get('text')].filter(t => typeof t === 'string' && /https?:/i.test(t)).join(' ').slice(0, 2000);
     const db = await new Promise((ok, no) => {
       const q = indexedDB.open('picture-atlas', 1);
       q.onupgradeneeded = () => { // same shelves as in store.js
@@ -47,5 +48,5 @@ async function received(req) {
     await new Promise((ok, no) => { const tx = db.transaction('shared', 'readwrite'); for (const f of files) tx.objectStore('shared').add(f); tx.oncomplete = ok; tx.onerror = no; });
     db.close(); n = files.length;
   } catch (_) { }
-  return Response.redirect('./?shared=' + n + '#map', 303);
+  return Response.redirect('./?shared=' + n + (link ? '&link=' + encodeURIComponent(link) : '') + '#map', 303);
 }
