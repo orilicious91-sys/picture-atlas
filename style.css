@@ -226,10 +226,18 @@ td .th{width:38px;height:38px}
 .dbs{display:flex;gap:4px;overflow-x:auto;margin:0 -4px 14px;padding:0 4px 2px}
 .dbs button{flex:none;display:flex;align-items:center;gap:7px;border:0;background:none;border-radius:10px;min-height:40px;padding:0 12px;font-weight:600;color:var(--mut)}
 .dbs button:hover{background:var(--soft)}.dbs button[aria-pressed=true]{background:var(--soft);color:var(--ink)}
-.dbt{width:auto;min-width:100%}.dbt th,.dbt td{padding:0;max-width:340px;border-right:1px solid var(--line)}.dbt th:last-child,.dbt td:last-child{border-right:0;width:100%}
+.dbt{min-width:100%;table-layout:fixed}
+.dbt th{position:relative;user-select:none;-webkit-user-select:none}.dbt th button>span{overflow:hidden;text-overflow:ellipsis}.dbt th .ic{flex:none}
+.rz{position:absolute;top:0;right:0;width:11px;height:100%;cursor:col-resize;touch-action:none;z-index:1}.rz::after{content:"";position:absolute;top:0;bottom:0;right:0;width:3px;background:var(--focus);opacity:0}.rz:hover::after,.rz.lifted::after{opacity:1}
+.grip{position:absolute;left:0;top:0;bottom:0;width:22px;display:grid;place-items:center;color:var(--mut);cursor:grab;touch-action:none;opacity:0;z-index:1}tr:hover>.nm>.grip{opacity:.9}
+.dbt td.nm button,.card[data-row],.dbt th button{-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
+.dghost{position:fixed;left:0;top:0;z-index:40;pointer-events:none;background:var(--sea);color:#fff;border-radius:10px;padding:8px 14px;font-weight:600;font-size:15px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;box-shadow:var(--shadow)}
+.dline{position:fixed;z-index:39;pointer-events:none;background:var(--coral);border-radius:3px}
+.dragdb,.dragdb *{cursor:grabbing!important}.sizing,.sizing *{cursor:col-resize!important}.lifted:not(.rz){opacity:.45}
+@media(pointer:coarse){.grip{opacity:.7}.rz{width:18px}}.dbt th,.dbt td{padding:0;max-width:none;border-right:1px solid var(--line)}.dbt th:last-child,.dbt td:last-child{border-right:0}
 .dbt th button,.dbt td button{border:0;background:none;width:100%;min-height:44px;padding:4px 12px;text-align:start;display:flex;align-items:center;gap:6px;font:inherit;white-space:nowrap}
 .dbt th button{color:var(--mut)}.dbt th i{font-style:normal;color:var(--coralink)}.dbt td button:hover{background:var(--soft)}.dbt td.ro button{cursor:default}
-.dbt td:not(.nm) button{overflow:hidden}.dbt .nm{position:sticky;left:0;background:var(--bg);z-index:1;max-width:min(300px,52vw)}.dbt th.nm{background:var(--soft)}.dbt td.nm button{gap:10px;padding-left:calc(10px + var(--d,0)*20px);font-weight:600}.dbt td.nm span:last-child{overflow:hidden;text-overflow:ellipsis}
+.dbt td:not(.nm) button{overflow:hidden}.dbt .nm{position:sticky;left:0;background:var(--bg);z-index:1;}.dbt th.nm{background:var(--soft)}.dbt td.nm button{gap:10px;padding-left:calc(24px + var(--d,0)*20px);font-weight:600}.dbt td.nm span:last-child{overflow:hidden;text-overflow:ellipsis}
 .dbt .th,.dbt .sw,.dbt .ini{width:30px;height:30px;border-radius:7px;font-size:14px}.dbt .rel .th{width:20px;height:20px}.dbt tr[aria-current=true] .nm{background:light-dark(#fff0ec,#35201c)}
 .gr td{border:0!important;background:var(--bg)}.gh{display:flex;align-items:center;gap:8px;font-size:16px;margin:14px 0 8px}.gr .gh{margin:14px 12px 6px;position:sticky;left:12px;width:max-content}.gh small{color:var(--mut);font-weight:500}
 .board{display:flex;gap:14px;overflow-x:auto;align-items:flex-start;padding-bottom:12px}.board section{flex:0 0 210px;display:grid;gap:10px;background:var(--soft);border-radius:16px;padding:4px 10px 12px}.board .card{background:var(--bg);border-radius:12px;padding-bottom:8px;overflow:hidden}.board .card .th{border-radius:0}.board .card b,.board .card .cv{padding:0 10px}
@@ -282,7 +290,7 @@ dialog textarea{overflow-wrap:anywhere;resize:vertical}
 .toast{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:6px 8px 6px 18px;min-height:48px;border-radius:14px;max-width:calc(100% - 24px);z-index:20;font-weight:600;display:flex;align-items:center;gap:10px;box-shadow:var(--shadow)}
 .toast{pointer-events:none}.toast button{pointer-events:auto}
 .toast span{padding:5px 10px 5px 0}
-.toast button{border:0;border-radius:9px;min-height:36px;padding:0 14px;background:var(--coral);color:#1b0a05;font-weight:700}
+.toast button{flex:none;border:0;border-radius:9px;min-height:36px;padding:0 14px;background:var(--coral);color:#1b0a05;font-weight:700}
 body[data-view=map] .toast{bottom:calc(var(--deck,52px) + 30px)}
 .drop{outline:4px dashed var(--coral);outline-offset:-10px}
 

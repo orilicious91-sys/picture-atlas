@@ -107,9 +107,9 @@ async function newCat(parent, s) {
   if (parent === undefined) parent = realCat(World.id) ? World.id : null;
   const f = await ask('New category', `${nameField('Name', 'Season')}${catTree().length ? `<label class="f">Inside<select name="cat">${catOptions(parent, 'Nothing, it is a main category')}</select></label>` : ''}<p class="hint">It becomes a portal. Its canvas shows every picture that has one of its tags.</p>`, 'Create'), name = f?.get('name').replace(/\s+/g, ' ').trim(); if (!name) return;
   const up = f.get('cat') || null, twin = World.kidsOf(up).find(c => fold(c.name) === fold(name)); if (twin) { toast(`${twin.name} already exists there`); return locate(twin.id); }
-  const id = newId('C', S.objs), here = view === 'map' && (up || ROOT) === World.id;
+  const id = newId('C', S.objs), here = view === 'map' && (up || ROOT) === World.id, first = here && up && !World.hasKids(up) && (World.tagsIn(up).length || World.picsIn(up).length);
   await save([{ id, t: 'cat', name, parent: up, note: '', props: {}, added: Date.now(), ...lookFrom(s) }, ...(here ? spotFor(id, s) : [])]);
-  toast(`${name} created`, { undo: true }); if (here) { MapView.hold(id); drawDeck(); if (s) MapView.reveal(); else MapView.show([get(id)], .5); }
+  toast(first ? `${name} created. The tags of ${World.nameOf(up)} are now under All pictures` : `${name} created`, { undo: true }); if (here && World.all) return enter(up); if (here) { MapView.hold(id); drawDeck(); if (s) MapView.reveal(); else MapView.show([get(id)], .5); }
 }
 async function newTag(s, cat) {
   const inside = view === 'map' && realCat(World.id); if (cat === undefined) cat = inside ? World.id : null;
@@ -276,7 +276,7 @@ async function addItems(items, f) {
     if (view === 'map') { const l = made.flatMap(o => World.of(o.id)); if (l.length) MapView.show(l.map(v => v.parent ? get(v.parent) : v), .86); }
     if (!setting.get('knowsHold')) setTimeout(() => toast('Hold anything to pick it up'), 3400);
   }
-  toast([full ? 'This device is out of space' : '', made.length ? `${plural(made.length, 'picture')} added${view === 'map' && World.id === ROOT ? cat ? ` to ${World.nameOf(cat)}` : '' : ''}` : '', twice ? `${twice} already here, skipped` : '', bad ? `${bad} could not be opened` : ''].filter(Boolean).join('. ') || 'Nothing added');
+  toast([full ? 'This device is out of space' : '', made.length ? `${plural(made.length, 'picture')} added${view === 'map' && cat && !World.of(made[0].id).length ? ` to ${World.nameOf(cat)}` : ''}` : '', twice ? `${twice} already here, skipped` : '', bad ? `${bad} could not be opened` : ''].filter(Boolean).join('. ') || 'Nothing added');
 }
 // the category and the tag you are looking at are the likely ones to add to
 function currentCat() { const o = openId && plainOf(openId); return o?.t === 'cat' && realCat(o.id) ? o.id : view === 'library' && realCat(folder) ? folder : view === 'map' && realCat(World.id) ? World.id : o?.t === 'tagland' ? o.cat : null; }
@@ -285,15 +285,16 @@ function currentTag() { const id = openId || (view === 'map' && MapView.focus), 
 // ---- where we are: #map@C-SUMMR/P-7K3QX, #library@C-SUMMR/P-7K3QX, #db/E-… -----------
 let view = 'map', openId = null, folder = 'all';
 const VIEWS = ['map', 'library', 'taglist', 'db', 'data'];
-const mapHash = (id, world = World.id) => '#map' + (world === ROOT ? '' : '@' + world) + (id ? '/' + id : '');
+const mapHash = (id, world = World.id, all = world === World.id && World.all) => '#map' + (world === ROOT ? '' : '@' + world + (all ? '~' : '')) + // ~ : its pictures instead of its subcategories
+  (id ? '/' + id : '');
 const go = (v, id, f) => { const h = v === 'map' ? mapHash(id) : '#' + v + (v === 'library' && f && f !== 'all' ? '@' + f : '') + (id ? '/' + id : ''); if (location.hash !== h) location.hash = h; else route(); };
 const openPage = id => go(view === 'data' ? 'map' : view, id, folder);
-const enter = (world, id) => { const h = mapHash(id, world); if (location.hash !== h) location.hash = h; else route(); };
+const enter = (world, id, all = false) => { const h = mapHash(id, world, all); if (location.hash !== h) location.hash = h; else route(); };
 function route() {
-  const m = /^#(map|library|taglist|db|data)(?:@([\w-]+))?(?:\/([\w-]+))?/.exec(location.hash) || [0, 'map'], v = m[1], was = view, world = m[2] || ROOT;
+  const m = /^#(map|library|taglist|db|data)(?:@([\w-]+)(~)?)?(?:\/([\w-]+))?/.exec(location.hash) || [0, 'map'], v = m[1], was = view, world = m[2] || ROOT, all = !!m[3] && World.hasKids(world);
   view = v; if (v === 'library') folder = m[2] || 'all';
-  if (v === 'map' && world !== World.id) { painting = false; if (was === 'map') arrive(); MapView.setWorld(world); }
-  openId = m[3] && plainOf(m[3]) ? m[3] : null;
+  if (v === 'map' && (world !== World.id || all !== World.all)) { painting = false; if (was === 'map') arrive(); MapView.setWorld(world, all); }
+  openId = m[4] && plainOf(m[4]) ? m[4] : null;
   document.body.dataset.view = v; if (!wide()) pinned = false; // on a phone the panel covers the map, so moving on closes it
   for (const n of VIEWS) $('#v-' + n).hidden = n !== v;
   $$('.top nav a').forEach(a => a.dataset.v === v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
@@ -315,22 +316,23 @@ function draw() {
 const noMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 function arrive() { const c = $('#map'); c.classList.remove('leave', 'arrive'); if (noMotion()) return; void c.offsetWidth; c.classList.add('arrive'); setTimeout(() => c.classList.remove('arrive'), 420); }
 function throughPortal(o) {
-  if (noMotion()) return enter(o.id); const from = World.id, { x, y, s } = MapView.view, seenFrom = { x, y, s }; MapView.show([o], 1.7); $('#map').classList.add('leave');
-  setTimeout(() => { $('#map').classList.remove('leave'); if (view === 'map' && World.id === from) { enter(o.id); setTimeout(() => setting.set('view.' + from, seenFrom), 50); } }, 240); // coming back, you find it as you left it
+  if (noMotion()) return enter(o.id); const from = World.key, { x, y, s } = MapView.view, seenFrom = { x, y, s }; MapView.show([o], 1.7); $('#map').classList.add('leave');
+  setTimeout(() => { $('#map').classList.remove('leave'); if (view === 'map' && World.key === from) { enter(o.id); setTimeout(() => setting.set('view.' + from, seenFrom), 50); } }, 240); // coming back, you find it as you left it
 }
 
 // the path at the top: Home › Season › Summer, and how this canvas is arranged
 const byOf = m => m.startsWith('by:') ? columnOf('photo', m.slice(3)) : null;
 const modeName = () => { const w = World.record(), m = World.mode; return m === 'free' ? 'Each alone' : m === 'axes' ? [w.ax, w.ay].map(id => columnOf('photo', id)?.name).filter(Boolean).join(' × ') || 'Two properties' : byOf(m) ? 'By ' + byOf(m).name.toLowerCase() : 'By tag'; };
 function drawWhere() {
-  const id = World.id, root = id === ROOT, l = SYSTEM.has(id) ? (root ? [] : [{ id, name: World.nameOf(id) }]) : World.path(id), a = World.axes, el = $('#where');
-  el.innerHTML = `<div class="path"><button type="button" data-world="${ROOT}" ${root ? 'aria-current="page"' : ''} aria-label="Home">${ic('house', 18)}${root || !l.length ? 'Home' : ''}</button>${l.map((c, i) => `<i aria-hidden="true">›</i><button type="button" ${i === l.length - 1 ? 'data-do="about" aria-current="page"' : `data-world="${c.id}"`}>${esc(c.name)}</button>`).join('')}</div>
-    ${root ? World.data().pics.length ? `<button type="button" class="how" data-world="${EVERY}">${ic('images', 18)}All pictures</button>` : '' : `<button type="button" class="how" data-do="arrange">${ic('chart-scatter', 18)}${esc(modeName())}</button>`}`;
+  const id = World.id, root = id === ROOT, l = SYSTEM.has(id) ? (root ? [] : [{ id, name: World.nameOf(id) }]) : [...World.path(id)], a = World.axes, el = $('#where'), doors = World.mode === 'cats'; if (World.all) l.push({ name: 'All pictures', end: true });
+  el.innerHTML = `<div class="path"><button type="button" data-world="${ROOT}" ${root ? 'aria-current="page"' : ''} aria-label="Home">${ic('house', 18)}${root || !l.length ? 'Home' : ''}</button>${l.map((c, i) => `<i aria-hidden="true">›</i><button type="button" ${c.end ? 'aria-current="page"' : i === l.length - 1 ? 'data-do="about" aria-current="page"' : `data-world="${c.id}"`}>${esc(c.name)}</button>`).join('')}</div>
+    ${root ? World.data().pics.length ? `<button type="button" class="how" data-world="${EVERY}">${ic('images', 18)}All pictures</button>` : '' : doors ? `<button type="button" class="how" data-do="allpics">${ic('images', 18)}All pictures</button>` : `<button type="button" class="how" data-do="arrange">${ic('chart-scatter', 18)}${esc(modeName())}</button>`}`;
   const p = $('.path', el); p.scrollLeft = p.scrollWidth;
   const empty = root ? !World.objs().size && (World.data().pics.length ? '' : 'Nothing here yet. Press New to make your first category, or add pictures.') : !World.objs().size && 'This world is empty. Add pictures, or press New to make a tag or a category in it.';
   const note = empty || (a && !a.x?.marks.length && !a.y?.marks.length ? 'None of these pictures has a value for these properties yet.' : ''); $('#notags').hidden = !note; $('#notags').textContent = note || '';
   if (a?.without && !note) el.insertAdjacentHTML('beforeend', `<span class="how off">${a.without} without a value</span>`);
 }
+async function tidy() { const mine = new Set([...World.objs().values()].map(o => o.ref || o.id)); await save([{ ...World.record(), at: Object.fromEntries(Object.entries(World.record().at || {}).filter(([k]) => !mine.has(k))) }]); await World.settle(); MapView.showAll(); toast('Everything is in order', { undo: true }); }
 async function arrangeWindow() {
   const w = World.record(), m = World.mode, tag = (w.loose || []).map(World.tagObj).filter(Boolean), sel = (v, i, b, s) => [v, i, b + (v === m || (v === 'by' && byOf(m)) ? ' ✓' : ''), s];
   const c = await choose('How should this canvas be arranged?', [sel('tags', 'tag', 'On the shapes of their tags', 'Each tag is a shape that carries its pictures.'), sel('free', 'image', 'Each picture alone', 'Put every picture where you want.'), sel('by', 'columns-3', 'Grouped by a property', byOf(m) ? `Now: ${esc(byOf(m).name)}` : 'One shape for each value: mood, place, year…'), sel('axes', 'chart-scatter', 'Spread over two properties', 'One goes from left to right, the other upwards.'),
@@ -338,7 +340,7 @@ async function arrangeWindow() {
   const set = change => save([{ ...World.record(), ...change }]).then(() => MapView.showAll());
   if (c === 'tags' || c === 'free') return set({ mode: c });
   if (c === 'back') return set({ loose: [], mode: 'tags', at: Object.fromEntries(Object.entries(w.at || {}).map(([k, v]) => [k, v.solo ? { ...v, solo: undefined } : v])) });
-  if (c === 'tidy') { await set({ at: {} }); return toast('Everything is in order', { undo: true }); }
+  if (c === 'tidy') return tidy();
   if (c === 'by') {
     const r = await pickFrom('Group by', columnsOf('photo').filter(canGroup).map(p => ({ id: p.id, name: p.name, icon: ic(iconOf(p), 18) })), byOf(m) ? [byOf(m).id] : [], { one: true, create: true, hint: 'Type a new name to make a new property.', ok: 'Group' }); if (!r) return;
     let id = r.ids[0]; if (r.made[0]) id = await propWindow(null, 'photo', { name: r.made[0], type: 'choice' }); if (!id) return; const p = columnOf('photo', id); let step = 'year';
@@ -367,14 +369,14 @@ function followPick() { // show the page of what is picked up, without adding a 
 }
 // nothing picked up: everything that is on this canvas, and the grounds you registered
 function drawOverview(el) {
-  const top = panelFor === 'all' ? el.scrollTop : 0, root = World.id === ROOT, lands = [...liveOn('place')].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), doors = root ? catTree() : lands.filter(o => o.portal).map(o => [plainOf(o.id), 0]), groups = lands.filter(o => o.group), alone = liveOn('photo').filter(o => !o.parent);
+  const top = panelFor === 'all' ? el.scrollTop : 0, root = World.id === ROOT, lands = [...liveOn('place')].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), doors = root ? catTree() : lands.filter(o => o.portal).map(o => [plainOf(o.id), 0]), groups = lands.filter(o => o.group), alone = liveOn('photo').filter(o => !o.parent), direct = World.mode === 'cats' ? World.tags().filter(t => t.cat === World.id) : [];
   const row = (id, pic, name, small, d = 0) => `<button type="button" data-see="${id}" style="--d:${d}">${pic}<span>${esc(name)}</span><small>${small || ''}</small></button>`, sec = (t, l) => l.length ? `<div class="sec"><h3>${t}</h3><div class="side flat">${l.join('')}</div></div>` : '';
   el.innerHTML = `<div class="phead"><b class="ptitle">${esc(World.nameOf(World.id))}</b><button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button></div>
   <div class="pbody">${SYSTEM.has(World.id) ? '' : `<div class="acts"><button type="button" class="btn sm" data-do="about">${ic('pencil-line', 17)}Page of this category</button></div>`}
-    ${sec(root ? 'Categories' : 'Categories in it', doors.map(([c, d]) => row(c.id, face(c), nameOf(c), World.picsIn(c.id).length, d)))}${sec(World.mode === 'tags' ? 'Tags' : 'Groups', groups.map(o => row(o.id, swatch(o), o.name, o.count)))}${sec('Pictures standing alone', alone.slice(0, 40).map(o => row(o.ref, thumb(o), nameOf(o))))}
+    ${sec(root ? 'Categories' : 'Categories in it', doors.map(([c, d]) => row(c.id, face(c), nameOf(c), World.picsIn(c.id).length, d)))}${sec(World.mode === 'tags' ? 'Tags' : 'Groups', groups.map(o => row(o.id, swatch(o), o.name, o.count)))}${sec('Tags directly in it', direct.map(t => row(t.id, swatch(t), t.name, t.pics.length)))}${sec('Pictures standing alone', alone.slice(0, 40).map(o => row(o.ref, thumb(o), nameOf(o))))}
     ${doors.length + groups.length + alone.length ? '' : '<p class="hint">Nothing here yet.</p>'}
     <div class="sec"><h3>My grounds</h3>${grounds().length ? `<div class="side flat">${grounds().map(g => `<button type="button" data-ground-edit="${g.id}">${swatch(g)}<span>${esc(g.name)}</span><small>${users(g).length || ''}</small></button>`).join('')}</div>` : '<p class="hint">Open a tag or a category, choose its colour, and press Register to keep that ground for later.</p>'}</div>
-    <div class="acts"><button type="button" class="btn sm" data-do="paint">${ic('palette', 17)}Background</button><button type="button" class="btn sm" data-do="newcat">${ic('plus', 17)}New category</button><button type="button" class="btn sm" data-do="newtag">${ic('tag', 17)}New tag</button></div></div>`;
+    <div class="acts"><button type="button" class="btn sm" data-do="paint">${ic('palette', 17)}Background</button><button type="button" class="btn sm" data-do="newcat">${ic('plus', 17)}New category</button><button type="button" class="btn sm" data-do="newtag">${ic('tag', 17)}New tag</button>${lands.length > 1 ? `<button type="button" class="btn sm" data-do="tidy">${ic('layout-grid', 17)}Put in order</button>` : ''}</div></div>`;
   el.hidden = false; hydrate(el); el.scrollTop = top; panelFor = 'all';
 }
 
@@ -434,7 +436,7 @@ function drawPanel() {
   panelStale = false;
   const top = panelFor === o.id ? el.scrollTop : 0, photo = o.t === 'photo', cat = o.t === 'cat', tag = o.t === 'tagland', val = !!o.val, entry = o.t === 'entry', sys = SYSTEM.has(o.id), kind = photo ? 'photo' : cat ? 'cat' : tag ? 'tagland' : entry ? o.db : null;
   const seenAs = photo && view === 'map' ? World.of(o.id) : [], lone = seenAs.find(v => !v.parent), W = World.id, inWorld = view === 'map' && W !== ROOT, cover = cat && coverOf(o);
-  const defs = kind && !sys ? columnsOf(kind).filter(p => !p.built).map(p => propRow(o, p)).join('') : '', pics = cat ? World.picsIn(o.id) : tag ? World.tag(o.tag)?.pics || [] : val ? o.val.pics : [];
+  const defs = kind && !sys ? colsOf(kind).filter(p => !p.built).map(p => propRow(o, p)).join('') : '', pics = cat ? World.picsIn(o.id) : tag ? World.tag(o.tag)?.pics || [] : val ? o.val.pics : [];
   const up = cat ? World.path(o.id).slice(0, -1) : tag && o.cat ? World.path(o.cat) : [], crumbs = photo ? World.catsOf(o).map(c => `<button type="button" data-world="${c.id}">${esc(c.name)}</button>`).join('<span aria-hidden="true">,</span>') || 'Not in a category' : cat || tag ? up.map(p => `<button type="button" data-world="${p.id}">${esc(p.name)}</button>`).join('<span aria-hidden="true">›</span>') || (cat ? 'Main category' : 'Not in a category') : entry ? `<button type="button" data-db="${o.db}">${esc(dbName(o.db))}</button>` : esc(columnOf('photo', o.by)?.name || '');
   const tags = cat && !sys ? World.tags().filter(t => t.cat === o.id).map(t => World.tagObj(t.id)) : [];
   el.innerHTML = `
@@ -656,7 +658,7 @@ lib.addEventListener('click', async e => {
 
 // ---- around the canvas: selection bar, search --------------------------------
 let shapesOpen = false, newKind = 'cat';
-const kindHere = () => World.id === ROOT ? 'cat' : World.id === NONE || World.id === EVERY ? 'tag' : newKind;
+const kindHere = () => World.id === ROOT || World.mode === 'cats' ? 'cat' : SYSTEM.has(World.id) || World.all ? 'tag' : newKind; // on a canvas of portals you make portals
 function drawDeck() {
   const m = MapView.mode, ids = MapView.sels, o = ids.length === 1 && get(ids[0]), n = ids.length, bar = $('#selbar'), modes = $('.modes');
   $$('button', modes).forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m));
@@ -668,7 +670,7 @@ function drawDeck() {
   if (m === 'shape') return drawShapeBar(bar, modes);
   bar.classList.remove('shaper'); bar.hidden = m === 'explore'; modes.hidden = m === 'arrange' && (n > 0 || MapView.several);
   bar.classList.toggle('big2', modes.hidden); bar.classList.toggle('inserter', m === 'draw');
-  if (m === 'draw') { const k = kindHere(); bar.innerHTML = `${realCat(World.id) ? `<div class="seg" role="group" aria-label="What to make">${[['cat', 'folder', 'Category'], ['tag', 'tag', 'Tag']].map(([v, i, t]) => `<button type="button" data-newkind="${v}" aria-pressed="${k === v}">${ic(i, 17)}${t}</button>`).join('')}</div>` : ''}<p>Tap a shape for your new ${k === 'cat' ? 'category' : 'tag'}, or draw your own outline with one finger.</p>${landButtons()}`; }
+  if (m === 'draw') { const k = kindHere(); bar.innerHTML = `${realCat(World.id) && World.mode !== 'cats' && !World.all ? `<div class="seg" role="group" aria-label="What to make">${[['cat', 'folder', 'Category'], ['tag', 'tag', 'Tag']].map(([v, i, t]) => `<button type="button" data-newkind="${v}" aria-pressed="${k === v}">${ic(i, 17)}${t}</button>`).join('')}</div>` : ''}<p>Tap a shape for your new ${k === 'cat' ? 'category' : 'tag'}, or draw your own outline with one finger.</p>${landButtons()}`; }
   else if (!modes.hidden) bar.innerHTML = '<p>Tap anything, or draw a loop around several. Two fingers move the canvas.</p>';
   else {
     const named = n === 1 && ids[0].startsWith('N:') && get(ids[0].slice(2)), all = fn => n > 0 && !named && ids.every(id => fn(get(id))), pics = all(x => x.t === 'photo'), lands = all(x => x.t === 'place'), tags = all(x => x.tag && x.group), doors = all(x => x.portal), lock = !named && MapView.locked, v = MapView.measure() || { size: 100, angle: 0 };
@@ -705,7 +707,7 @@ $('#selbar').addEventListener('input', e => { if (e.target.id === 'reach') MapVi
 const homeWorld = id => { if (isTag(id)) return World.tagObj(id)?.cat || NONE; if (isCat(id)) return id === NONE ? ROOT : plainOf(id)?.parent || ROOT; if (isVal(id)) return World.id; const o = plainOf(id); return (o && World.catsOf(o)[0]?.id) || NONE; };
 const shownAs = id => { const o = plainOf(id); if (o?.t === 'photo') return World.of(id); const v = World.objs().get(id); return v ? [v] : []; };
 function onCanvas(id, fn, keep) {
-  const world = view === 'map' && shownAs(id).length ? World.id : shownAs(id).length && World.id !== ROOT ? World.id : homeWorld(id); enter(world, keep && wide() ? id : null);
+  const stay = shownAs(id).length && (view === 'map' || World.id !== ROOT), world = stay ? World.id : homeWorld(id); enter(world, keep && wide() ? id : null, stay ? World.all : !isCat(id) && World.hasKids(world));
   setTimeout(() => { let l = shownAs(id); if (!l.length) { toast(`${nameOf(plainOf(id))} is not on this canvas the way it is arranged now`); return; } fn(l); }, 90);
 }
 function editShape(id) { onCanvas(id, ([o]) => { if (o.lock) return toast('This shape is locked. Unlock it first'); painting = false; MapView.editShape(o.id); }, true); }
@@ -808,7 +810,7 @@ Object.assign(MapView.on, {
   },
   toBin: () => DO.delsel(),
   toast: (m, undo = true) => toast(m, { undo }), deck: () => $('.deck').offsetHeight,
-  ready: () => { if (!setting.get('view.' + World.id)) MapView.showAll(true); },
+  ready: () => { if (!setting.get('view.' + World.key)) MapView.showAll(true); },
   // something was let go on a portal
   async dropped(after) {
     const out = new Map(), now = id => out.get(id) || plainOf(id);
@@ -913,7 +915,7 @@ const DO = {
   undo: async () => { MapView.flush(); $('#toast').hidden = true; if (await undoLast()) toast('Undone'); if (painting) { readColour(); buildPaint(); } },
   reload: () => location.reload(), fit: () => MapView.showAll(), zin: () => MapView.zoom(1.7), zout: () => MapView.zoom(1 / 1.7),
   close: () => { pin(false); go(view, null, folder); }, panel: togglePanel, overview: showList,
-  about: () => openId === World.id ? DO.close() : go('map', World.id), arrange: arrangeWindow, goin: () => enter(openId), goinsel: () => { const id = MapView.sels[0]; MapView.setMode('explore'); enter(id); },
+  about: () => openId === World.id ? DO.close() : go('map', World.id), arrange: arrangeWindow, tidy, allpics: () => enter(World.id, null, true), goin: () => enter(openId), goinsel: () => { const id = MapView.sels[0]; MapView.setMode('explore'); enter(id); },
   register: () => { const o = plainOf(openId); return registerGround(o, [o.id]); }, regupdate: () => { const o = plainOf(openId); return changeGround(get(o.gid), lookOf(o)); },
   regpaint: () => { const l = Array.isArray(painting) ? painting : [], p = plainOf(l[0]); return registerGround({ color: rgbToHex(rgb), op: opac, edge: p ? hasEdge(p) : false }, l); }, delete: deleteOpen, light: lightbox,
   locate: () => locate(openId, true),
@@ -1003,7 +1005,7 @@ addEventListener('keydown', e => {
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && MapView.sels.length) { e.preventDefault(); DO.dup(); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && MapView.sels.length) DO.delsel();
   else if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey && view === 'map') togglePanel();
-  else if (e.key === 'Escape') { if (MapView.mode !== 'explore') { MapView.setMode('explore'); drawDeck(); } else if (openId) DO.close(); else if (view === 'map' && World.id !== ROOT) enter(homeWorld(World.id)); } // one level up
+  else if (e.key === 'Escape') { if (MapView.mode !== 'explore') { MapView.setMode('explore'); drawDeck(); } else if (openId) DO.close(); else if (view === 'map' && World.id !== ROOT) World.all ? enter(World.id) : enter(homeWorld(World.id)); } // one level up
 });
 
 // ---- first visit ----------------------------------------------------------------------

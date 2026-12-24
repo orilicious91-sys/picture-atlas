@@ -109,8 +109,8 @@ function groupsBy(rows, p, step = 'year') {
   for (const [i, x] of (p.type === 'choice' || p.type === 'multi' ? p.options || [] : []).entries()) if (!m.has(x)) m.set(x, { key: x, label: x, order: i, pics: [], v: x, set: true, ...(p.oc?.[x] ? { color: HUE_HEX[p.oc[x]] } : {}) }); // an empty choice is a place to drag to
   return [...m.values()].sort((a, b) => a.order - b.order || a.label.localeCompare(b.label, undefined, { numeric: true }));
 }
-function moveValue(o, pid, from, to) {
-  const props = { ...(o.props || {}) }, p = columnOf('photo', pid), list = p.type === 'multi' || p.type === 'relation'; let v = to.v;
+function moveValue(o, pid, from, to, on = 'photo') {
+  const props = { ...(o.props || {}) }, p = columnOf(on, pid), list = p.type === 'multi' || p.type === 'relation'; let v = to.v;
   if (list) { const now = Array.isArray(props[pid]) ? props[pid] : []; v = v == null ? [] : [...new Set([...now.filter(x => x !== from?.v), v])]; if (p.type === 'relation' && p.one) v = v.slice(-1); }
   if (isEmpty(v)) delete props[pid]; else props[pid] = v; return props;
 }
@@ -204,6 +204,12 @@ async function propWindow(p, on, seed) {
 // ---- the Database tab ----------------------------------------------------------------------
 let dbOn = setting.get('db', 'photo'), dbText = '', dbLimit = 150;
 const confId = on => 'W-' + ({ photo: 'PHTXX', tagland: 'TAGXX', cat: 'CATXX' }[on] || on.slice(2)), confOf = on => { const o = S.objs.get(confId(on)); return o && !o.del ? o : { id: confId(on), t: 'dbview', on, hidden: ['$added', '$kids'], filters: [], sort: null, group: null, look: 'table' }; };
+// the columns and lines in the order you gave them; new ones come at the end (new pictures at the start)
+const placeOf = (order = []) => { const m = new Map(order.map((id, i) => [id, i])); return id => m.get(id); };
+function colsOf(on) { const at = placeOf(confOf(on).order), l = columnsOf(on); return l.map((p, i) => [p, at(p.id) ?? 1e6 + i]).sort((a, b) => a[1] - b[1]).map(([p]) => p); }
+function byHand(on, l) { const order = confOf(on).rows; if (!order?.length) return l; const at = placeOf(order); return l.map((o, i) => [o, at(o.id) ?? (on === 'photo' ? i - 1e6 : 1e6 + i)]).sort((a, b) => a[1] - b[1]).map(([o]) => o); }
+// categories stay under the one they are in; only brothers and sisters change places
+function catRows() { const out = [], add = (id, d) => { for (const c of byHand('cat', World.kidsOf(id))) { out.push([c, d]); add(c.id, d + 1); } }; add(null, 0); return out; }
 const setConf = change => save([{ ...confOf(dbOn), ...change }], { undo: false });
 const RULES = { is: 'is', not: 'is not', has: 'contains', more: 'is more than', less: 'is less than', full: 'is filled in', none: 'is empty' };
 function passes(o, r) {
@@ -215,28 +221,31 @@ function dbRows(on = dbOn) {
   const c = confOf(on), cols = columnsOf(on), words = fold(dbText).split(/\s+/).filter(Boolean), key = c.sort && (c.sort.c === '$name' ? null : cols.find(p => p.id === c.sort.c));
   let l = rowsOf(on).filter(o => (c.filters || []).every(r => passes(o, r))); if (words.length) l = l.filter(o => { const hay = fold([o.id, nameOf(o), o.note, ...cols.map(p => plainText(valueOf(o, p), p))].join(' ')); return words.every(w => hay.includes(w)); });
   if (c.sort && (key || c.sort.c === '$name')) { const v = new Map(l.map(o => [o, key ? valueOf(o, key) : nameOf(o)])), d = c.sort.d === 'down' ? -1 : 1, s = x => key?.type === 'choice' ? (key.options || []).indexOf(x) : Array.isArray(x) ? plainText(x, key) : x; l = [...l].sort((a, b) => { const x = v.get(a), y = v.get(b); if (isEmpty(x) || isEmpty(y)) return isEmpty(x) - isEmpty(y); const p = s(x), q = s(y); return (typeof p === 'number' && typeof q === 'number' ? p - q : String(p).localeCompare(String(q), undefined, { numeric: true })) * d; }); }
-  else if (on === 'photo') l = [...l].reverse(); else if (on === 'tagland') l = [...l].sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true })); else if (on === 'cat') { const o = catTree().map(([k]) => k.id); l = [...l].sort((a, b) => o.indexOf(a.id) - o.indexOf(b.id)); }
+  else if (on === 'cat') { const at = placeOf(catRows().map(([k]) => k.id)); l = [...l].sort((a, b) => at(a.id) - at(b.id)); }
+  else l = byHand(on, on === 'photo' ? [...l].reverse() : on === 'tagland' ? [...l].sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true })) : l);
   return l;
 }
 function drawDb() {
-  const el = $('#v-db'); if (!allDbs().includes(dbOn)) dbOn = 'photo'; const c = confOf(dbOn), cols = columnsOf(dbOn).filter(p => !(c.hidden || []).includes(p.id)), rows = dbRows(), old = $('.lib', el), top = old && el.dataset.d === dbOn ? [old.scrollTop, $('.tw', el)?.scrollLeft || 0] : [0, 0], cur = document.activeElement?.id === 'dq' && document.activeElement.selectionStart;
-  const mine = !FIXED[dbOn], shown = rows.slice(0, dbLimit), tree = dbOn === 'cat' && !c.sort && !dbText && !(c.filters || []).length && !c.group ? new Map(catTree().map(([k, d]) => [k.id, d])) : new Map(), g = c.group && columnOf(dbOn, c.group), groups = g ? groupsBy(rows, g).filter(x => x.pics.length || c.look === 'board') : null;
-  const pic = face, line = o => `<tr data-row="${o.id}" ${openId === o.id ? 'aria-current="true"' : ''}><td class="nm"><button type="button" data-open="${o.id}" style="--d:${tree.get(o.id) || 0}">${pic(o)}<span>${esc(nameOf(o))}</span></button></td>${cols.map(p => `<td ${p.ro || ['rollup', 'formula'].includes(p.type) ? 'class="ro"' : ''}><button type="button" data-cell="${o.id}|${p.id}" aria-label="${esc(p.name)}">${cell(o, p)}</button></td>`).join('')}<td></td></tr>`;
-  const head = `<thead><tr><th class="nm"><button type="button" data-head="$name">${ic('type', 16)}Name${arrow(c, '$name')}</button></th>${cols.map(p => `<th><button type="button" data-head="${p.id}">${ic(iconOf(p), 16)}${esc(p.name)}${arrow(c, p.id)}</button></th>`).join('')}<th><button type="button" data-do="dbprop" aria-label="New property" title="New property">${ic('plus', 17)}</button></th></tr></thead>`;
-  const card = o => `<button type="button" class="card" data-open="${o.id}">${o.t === 'photo' ? thumb(o) : `<span class="cov" style="--k:${isHex(o.color) ? o.color : World.first(o.id)}"></span>`}<b>${esc(nameOf(o))}</b><span class="cv">${cols.filter(p => p.id !== c.group).map(p => cell(o, p)).filter(Boolean).slice(0, 3).join(' ')}</span></button>`;
+  if (dragging) { drawLater = true; return; } // not under your finger
+  const el = $('#v-db'); if (!allDbs().includes(dbOn)) dbOn = 'photo'; const c = confOf(dbOn), cols = colsOf(dbOn).filter(p => !(c.hidden || []).includes(p.id)), rows = dbRows(), old = $('.lib', el), top = old && el.dataset.d === dbOn ? [old.scrollTop, $('.tw', el)?.scrollLeft || 0] : [0, 0], cur = document.activeElement?.id === 'dq' && document.activeElement.selectionStart;
+  const mine = !FIXED[dbOn], shown = rows.slice(0, dbLimit), tree = dbOn === 'cat' && !c.sort && !dbText && !(c.filters || []).length && !c.group ? new Map(catRows().map(([k, d]) => [k.id, d])) : new Map(), g = c.group && columnOf(dbOn, c.group), groups = g ? groupsBy(rows, g).filter(x => x.pics.length || c.look === 'board') : null;
+  const pic = face, line = o => `<tr data-row="${o.id}" ${openId === o.id ? 'aria-current="true"' : ''}><td class="nm"><i class="grip" aria-hidden="true" title="Drag to move this line">${ic('grip-vertical', 16)}</i><button type="button" data-open="${o.id}" style="--d:${tree.get(o.id) || 0}">${pic(o)}<span>${esc(nameOf(o))}</span></button></td>${cols.map(p => `<td ${p.ro || ['rollup', 'formula'].includes(p.type) ? 'class="ro"' : ''}><button type="button" data-cell="${o.id}|${p.id}" aria-label="${esc(p.name)}">${cell(o, p)}</button></td>`).join('')}<td></td></tr>`;
+  const rz = id => `<i class="rz" data-rz="${id}" title="Drag to change the width. Double-click to fit"></i>`, wide = ['$name', ...cols.map(p => p.id)].map(id => widthOf(c, id));
+  const head = `<colgroup>${wide.map(w => `<col style="width:${w}px">`).join('')}<col></colgroup><thead><tr><th class="nm"><button type="button" data-head="$name">${ic('type', 16)}<span>Name</span>${arrow(c, '$name')}</button>${rz('$name')}</th>${cols.map(p => `<th data-col="${p.id}"><button type="button" data-head="${p.id}" title="${esc(p.name)}">${ic(iconOf(p), 16)}<span>${esc(p.name)}</span>${arrow(c, p.id)}</button>${rz(p.id)}</th>`).join('')}<th><button type="button" data-do="dbprop" aria-label="New property" title="New property">${ic('plus', 17)}</button></th></tr></thead>`;
+  const card = o => `<button type="button" class="card" data-open="${o.id}" data-row="${o.id}">${o.t === 'photo' ? thumb(o) : `<span class="cov" style="--k:${isHex(o.color) ? o.color : World.first(o.id)}"></span>`}<b>${esc(nameOf(o))}</b><span class="cv">${cols.filter(p => p.id !== c.group).map(p => cell(o, p)).filter(Boolean).slice(0, 3).join(' ')}</span></button>`;
   const title = x => `<h3 class="gh">${g.type === 'choice' || g.type === 'multi' ? x.v ? pill(g, x.v) : esc(x.label) : esc(x.label)}<small>${x.pics.length}</small></h3>`;
-  const body = !rows.length && c.look !== 'board' ? `<div class="empty"><p>${rowsOf(dbOn).length ? 'Nothing matches.' : `No ${dbWord(dbOn).replace(/y$/, 'ie')}s yet.`}</p></div>` : c.look === 'board' && g ? `<div class="board">${groups.map(x => `<section>${title(x)}${x.pics.slice(0, 40).map(card).join('')}</section>`).join('')}</div>`
-    : c.look === 'gallery' ? (groups ? groups.map(x => title(x) + `<div class="grid">${x.pics.slice(0, dbLimit).map(card).join('')}</div>`).join('') : `<div class="grid">${shown.map(card).join('')}</div>`)
-    : `<div class="tw"><table class="dbt">${head}<tbody>${groups ? groups.map(x => `<tr class="gr"><td colspan="${cols.length + 2}">${title(x)}</td></tr>${x.pics.slice(0, dbLimit).map(line).join('')}`).join('') : shown.map(line).join('')}</tbody></table></div>`;
+  const body = !rows.length && c.look !== 'board' ? `<div class="empty"><p>${rowsOf(dbOn).length ? 'Nothing matches.' : `No ${dbWord(dbOn).replace(/y$/, 'ie')}s yet.`}</p></div>` : c.look === 'board' && g ? `<div class="board">${groups.map((x, i) => `<section data-g="${i}">${title(x)}${x.pics.slice(0, 40).map(card).join('')}</section>`).join('')}</div>`
+    : c.look === 'gallery' ? (groups ? groups.map((x, i) => title(x) + `<div class="grid" data-g="${i}">${x.pics.slice(0, dbLimit).map(card).join('')}</div>`).join('') : `<div class="grid">${shown.map(card).join('')}</div>`)
+    : `<div class="tw"><table class="dbt" style="width:${wide.reduce((a, b) => a + b, 52)}px">${head}<tbody>${groups ? groups.map((x, i) => `<tr class="gr" data-g="${i}"><td colspan="${cols.length + 2}">${title(x)}</td></tr>${x.pics.slice(0, dbLimit).map(line).join('')}`).join('') : shown.map(line).join('')}</tbody></table></div>`;
   el.innerHTML = `<div class="lib"><nav class="dbs" aria-label="Databases">${allDbs().map(d => `<button type="button" data-db="${d}" aria-pressed="${d === dbOn}">${ic(FIXED[d]?.[1] || 'table-2', 17)}${esc(dbName(d))}</button>`).join('')}<button type="button" data-do="newdb">${ic('plus', 17)}New database</button></nav>
     <div class="head"><h2>${esc(dbName(dbOn))}</h2><span class="hint">${many(rows.length, dbOn)}</span>${mine ? `<button type="button" class="btn sm" data-do="dbmenu">${ic('pencil-line', 17)}Change</button>` : ''}<button type="button" class="btn sm pri" data-do="dbadd">${ic('plus', 17)}New ${dbWord(dbOn)}</button></div>
     <div class="tools"><input type="search" id="dq" placeholder="Search" aria-label="Search" value="${esc(dbText)}"><div class="seg" role="group" aria-label="Layout">${[['table', 'table-2', 'Table'], ['gallery', 'layout-grid', 'Gallery'], ['board', 'columns-3', 'Board']].map(([k, i, n]) => `<button type="button" data-dblook="${k}" aria-pressed="${c.look === k}">${ic(i, 17)}${n}</button>`).join('')}</div></div>
     <div class="tagrow"><button type="button" class="tagb" data-do="dbfilter" aria-pressed="${!!(c.filters || []).length}">Filter${(c.filters || []).length ? `<small>${c.filters.length}</small>` : ''}</button><button type="button" class="tagb" data-do="dbsort" aria-pressed="${!!c.sort}">Sort</button><button type="button" class="tagb" data-do="dbgroup" aria-pressed="${!!c.group}">Group</button><button type="button" class="tagb" data-do="dbcols">Properties</button></div>
     ${body}${!groups && rows.length > dbLimit ? '<div class="empty"><button type="button" class="btn" data-do="dbmore">Show more</button></div>' : ''}</div>`;
-  el.dataset.d = dbOn; $('.lib', el).scrollTop = top[0]; if ($('.tw', el)) $('.tw', el).scrollLeft = top[1]; hydrate(el); if (cur !== false) { const i = $('#dq'); i.focus(); i.setSelectionRange(cur, cur); }
+  shownGroups = groups; el.dataset.d = dbOn; $('.lib', el).scrollTop = top[0]; if ($('.tw', el)) $('.tw', el).scrollLeft = top[1]; hydrate(el); if (cur !== false) { const i = $('#dq'); i.focus(); i.setSelectionRange(cur, cur); }
 }
 const arrow = (c, id) => c.sort?.c === id ? `<i>${c.sort.d === 'down' ? '↓' : '↑'}</i>` : '';
-const colChoices = (test = () => true) => [['$name', 'Name'], ...columnsOf(dbOn).filter(test).map(p => [p.id, p.name])];
+const colChoices = (test = () => true) => [['$name', 'Name'], ...colsOf(dbOn).filter(test).map(p => [p.id, p.name])];
 async function dbFilter() {
   let l = (confOf(dbOn).filters || []).map(r => ({ ...r })); if (!l.length) l = [{ c: colChoices()[1]?.[0] || '$name', op: 'is', v: '' }];
   const vals = r => { const p = columnOf(dbOn, r.c); return !p ? [] : p.type === 'relation' ? rowsOf(p.rel).slice(0, 300).map(nameOf) : p.type === 'check' ? ['yes', 'no'] : p.options || []; };
@@ -251,12 +260,13 @@ Object.assign(window.DBDO = {}, {
   dbprop: async () => { await propWindow(null, dbOn); }, dbmore: () => { dbLimit += 300; drawDb(); }, dbfilter: dbFilter,
   dbsort: async () => { const c = confOf(dbOn), r = await ask('Sort', `<label class="f">By<select name="c"><option value="">Nothing</option>${colChoices().map(([v, n]) => `<option value="${v}" ${c.sort?.c === v ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label><label class="f">Order<select name="d"><option value="up">Smallest or A first</option><option value="down" ${c.sort?.d === 'down' ? 'selected' : ''}>Largest or Z first</option></select></label>`, 'Sort'); if (r) setConf({ sort: r.get('c') ? { c: r.get('c'), d: r.get('d') } : null }); },
   dbgroup: async () => { const c = confOf(dbOn), r = await pickFrom('Group by', columnsOf(dbOn).filter(canGroup).map(p => ({ id: p.id, name: p.name, icon: ic(iconOf(p), 18) })), c.group ? [c.group] : [], { one: true, none: 'No groups', ok: 'Group' }); if (r) setConf({ group: r.ids[0] || null, ...(r.ids.length || c.look !== 'board' ? {} : { look: 'table' }) }); },
-  dbcols: async () => { const c = confOf(dbOn), r = await pickFrom('Properties to show', columnsOf(dbOn).map(p => ({ id: p.id, name: p.name, icon: ic(iconOf(p), 18) })), columnsOf(dbOn).filter(p => !(c.hidden || []).includes(p.id)).map(p => p.id), { hint: 'Tap one to show or hide it. To change a property, tap its name at the top of the table.' }); if (r) setConf({ hidden: columnsOf(dbOn).filter(p => !r.ids.includes(p.id)).map(p => p.id) }); }
+  dbcols: async () => { const c = confOf(dbOn), r = await pickFrom('Properties to show', colsOf(dbOn).map(p => ({ id: p.id, name: p.name, icon: ic(iconOf(p), 18) })), columnsOf(dbOn).filter(p => !(c.hidden || []).includes(p.id)).map(p => p.id), { hint: 'Tap one to show or hide it. To change a property, tap its name at the top of the table. To move it, drag that name.' }); if (r) setConf({ hidden: columnsOf(dbOn).filter(p => !r.ids.includes(p.id)).map(p => p.id) }); }
 });
 function openDbs(on) { dbOn = on; dbText = ''; dbLimit = 150; setting.set('db', on); view === 'db' && !openId ? drawDb() : go('db'); }
 async function headMenu(id) {
-  const p = columnOf(dbOn, id), own = p && !p.ro, f = await ask(esc(p ? p.name : 'Name'), `<div class="start">${own ? `<button value="edit">${ic('pencil-line')}<span><b>Change this property</b><small>${TYPES[p.type][0]}</small></span></button>` : p?.from ? `<button value="orig">${ic('pencil-line')}<span><b>Change this relation</b><small>It belongs to ${esc(dbName(p.rel))}.</small></span></button>` : ''}<button value="up">${ic('arrow-up')}<span><b>Smallest or A first</b></span></button><button value="down">${ic('arrow-down')}<span><b>Largest or Z first</b></span></button>${p && canGroup(p) ? `<button value="group">${ic('columns-3')}<span><b>Group by it</b></span></button>` : ''}${p ? `<button value="hide">${ic('eye-off')}<span><b>Hide this column</b></span></button>` : ''}</div><div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true }), c = confOf(dbOn);
-  if (!f) return; if (f.choice === 'edit') return propWindow(p, dbOn); if (f.choice === 'orig') { const q = S.objs.get(p.from); return propWindow(q, q.on); } if (f.choice === 'group') return setConf({ group: id }); if (f.choice === 'hide') return setConf({ hidden: [...(c.hidden || []), id] }); setConf({ sort: { c: id, d: f.choice } });
+  const p = columnOf(dbOn, id), own = p && !p.ro, f = await ask(esc(p ? p.name : 'Name'), `<div class="start">${own ? `<button value="edit">${ic('pencil-line')}<span><b>Change this property</b><small>${TYPES[p.type][0]}</small></span></button>` : p?.from ? `<button value="orig">${ic('pencil-line')}<span><b>Change this relation</b><small>It belongs to ${esc(dbName(p.rel))}.</small></span></button>` : ''}<button value="up">${ic('arrow-up')}<span><b>Smallest or A first</b></span></button><button value="down">${ic('arrow-down')}<span><b>Largest or Z first</b></span></button>${p && canGroup(p) ? `<button value="group">${ic('columns-3')}<span><b>Group by it</b></span></button>` : ''}${p ? `<button value="left">${ic('arrow-left')}<span><b>Move to the left</b></span></button><button value="right">${ic('arrow-right')}<span><b>Move to the right</b></span></button><button value="hide">${ic('eye-off')}<span><b>Hide this column</b></span></button>` : ''}</div><div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true }), c = confOf(dbOn);
+  if (!f) return; if (f.choice === 'edit') return propWindow(p, dbOn); if (f.choice === 'orig') { const q = S.objs.get(p.from); return propWindow(q, q.on); } if (f.choice === 'group') return setConf({ group: id }); if (f.choice === 'left' || f.choice === 'right') { const l = shownCols(), i = l.indexOf(id); return f.choice === 'left' ? i > 0 && moveCol(id, l[i - 1]) : i < l.length - 1 && moveCol(id, l[i + 2] || null); }
+  if (f.choice === 'hide') return setConf({ hidden: [...(c.hidden || []), id] }); setConf({ sort: { c: id, d: f.choice } });
 }
 async function tapCell(key) {
   const i = key.indexOf('|'), o = plainOf(key.slice(0, i)), p = columnOf(dbOn, key.slice(i + 1)); if (!o || !p) return;
@@ -264,7 +274,86 @@ async function tapCell(key) {
   if (p.id === '$date') { const f = await ask('Date taken', `<label class="f">Date<input type="date" name="v" value="${esc(o.date || '')}"></label>`); return f && patch(o.id, { date: f.get('v') || null }); }
   if (p.ro || ['rollup', 'formula'].includes(p.type)) return openPage(o.id); return editValue([o.id], p);
 }
+// ---- widths, and moving columns and lines ---------------------------------------------
+// The mouse drags right away. A finger holds for a moment first, so swiping still
+// scrolls; on the dots in front of a line, and on the edge of a column, it need not wait.
+let dragging = null, drawLater = false, shownGroups = null, noClick = 0;
+const WIDTHS = { check: 120, rating: 130, number: 130, date: 150, multi: 210, relation: 220 }, NARROW = 56;
+const widthOf = (c, id) => { const w = c.widths?.[id] ?? (id === '$name' ? 260 : WIDTHS[columnOf(c.on, id)?.type] || 180); return id === '$name' && innerWidth <= 820 ? Math.min(w, Math.round(innerWidth * .5)) : w; };
+const shownCols = () => $$('#v-db th[data-col]').map(t => t.dataset.col);
+function moveCol(id, before) { const l = colsOf(dbOn).map(p => p.id).filter(x => x !== id), i = before ? l.indexOf(before) : l.indexOf(shownCols().filter(x => x !== id).pop()) + 1; l.splice(i < 0 ? l.length : i, 0, id); return save([{ ...confOf(dbOn), order: l }]); }
+function fitCol(id) { // as wide as what is in it
+  const i = id === '$name' ? 0 : shownCols().indexOf(id) + 1, col = $$('#v-db .dbt col')[i], was = col.style.width; col.style.width = NARROW + 'px'; const table = $('#v-db .dbt'), tw = table.style.width; table.style.minWidth = '0'; table.style.width = '0';
+  const need = Math.max(...$$(`#v-db .dbt tr:not(.gr) > :nth-child(${i + 1}) > button`).map(b => { const l = b.lastElementChild; return l ? l.getBoundingClientRect().left - b.getBoundingClientRect().left + l.scrollWidth : b.scrollWidth; })) + 16;
+  col.style.width = was; table.style.width = tw; table.style.minWidth = ''; setWidth(id, clamp(Math.ceil(need), NARROW, 700));
+}
+const setWidth = (id, w) => save([{ ...confOf(dbOn), widths: { ...(confOf(dbOn).widths || {}), [id]: Math.round(w) } }]);
+// put one line before or after another; `to` is the group it lands in, if there are groups
+async function moveRow(id, near, after, from, to) {
+  const c = confOf(dbOn), o = plainOf(id), g = c.group && columnOf(dbOn, c.group), out = [];
+  if (g && to && from && to !== from) { if (!to.set) return toast('These groups are worked out by the app. Change the value itself'); out.push({ ...o, props: moveValue(o, g.id, from, to, dbOn) }); }
+  if (near && near !== id) {
+if (c.sort) { if (out.length) return save(out); if (!await choose('This table is sorted', [['hand', 'grip-vertical', 'Stop sorting', 'Keep the order you see now, and move lines by hand.']], 'Lines cannot be moved while a sort puts them in order.')) return drawDb(); }
+    let all;
+    if (dbOn === 'cat' && plainOf(near).parent !== o.parent && (plainOf(near).parent || o.parent)) { toast('Drag it between categories of the same level. To put it in another one, tap “Inside”'); return drawDb(); }
+    const text = dbText; dbText = ''; const seen = dbRows().map(r => r.id); dbText = text; // the lines in the order they have now, then those a filter hides
+    all = [...seen, ...byHand(dbOn, rowsOf(dbOn)).map(r => r.id).filter(x => !seen.includes(x))]; if ((c.filters || []).length && !c.sort) { const whole = new Set(seen), old = byHand(dbOn, dbOn === 'photo' ? [...rowsOf(dbOn)].reverse() : rowsOf(dbOn)).map(r => r.id); let i = 0; all = old.map(x => whole.has(x) ? seen[i++] : x); }
+    all = all.filter(x => x !== id); all.splice(all.indexOf(near) + (after ? 1 : 0), 0, id); out.push({ ...c, sort: null, rows: all });
+  }
+  if (out.length) await save(out); else drawDb();
+}
+function startDrag(e, make) { // follows the finger until it lets go
+  const id = e.pointerId, move = ev => { if (ev.pointerId === id) { ev.preventDefault(); dragging.x = ev.clientX; dragging.y = ev.clientY; dragging.move(); } }, stop = ev => { if (ev.pointerId !== id) return; const d = dragging; for (const [n, f] of L) removeEventListener(n, f, true); cancelAnimationFrame(d.raf); document.body.classList.remove('dragdb', 'sizing'); d.ghost?.remove(); d.line?.remove(); d.el?.classList.remove('lifted'); dragging = null; noClick = performance.now() + 350; const later = drawLater; drawLater = false; ev.type === 'pointerup' ? d.done() : d.cancel?.(); if (later) drawDb(); };
+  const L = [['pointermove', move], ['pointerup', stop], ['pointercancel', stop]]; dragging = { x: e.clientX, y: e.clientY, ...make }; for (const [n, f] of L) addEventListener(n, f, { capture: true, passive: false });
+}
+function wireDrag(root) {
+  let wait = null, press = null; const forget = () => { clearTimeout(wait); wait = press = null; };
+  const ghost = (text, e) => { const g = document.createElement('div'); g.className = 'dghost'; g.textContent = text; document.body.append(g); return g; }, line = () => { const l = document.createElement('div'); l.className = 'dline'; l.hidden = true; document.body.append(l); return l; };
+  const follow = d => { d.ghost.style.transform = `translate(${d.x + 12}px,${d.y + 10}px)`; }, put = (l, x, y, w, h) => { l.hidden = false; Object.assign(l.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' }); };
+  const drift = (box, axis, d) => { if (!box) return; const r = box.getBoundingClientRect(), p = axis === 'x' ? d.x : d.y, a = axis === 'x' ? r.left : r.top, b = axis === 'x' ? r.right : r.bottom, v = p < a + 44 ? p - a - 44 : p > b - 44 ? p - b + 44 : 0; if (v) box[axis === 'x' ? 'scrollLeft' : 'scrollTop'] += clamp(v / 3, -16, 16); };
+  const keepGoing = () => { const run = () => { if (!dragging) return; dragging.scroll(); dragging.aim(); dragging.raf = requestAnimationFrame(run); }; dragging.raf = requestAnimationFrame(run); };
+
+  function lift(e, el) {
+    forget(); if (e.pointerType !== 'mouse') navigator.vibrate?.(12); document.body.classList.add('dragdb'); getSelection()?.removeAllRanges();
+    if (el.matches('th')) {
+      const id = el.dataset.col, at = { before: undefined };
+      startDrag(e, { el, ghost: ghost(el.innerText.trim(), e), line: line(), move() { follow(this); this.aim(); }, scroll() { drift($('.tw', root), 'x', this); },
+        aim() { const tw = $('.tw', root).getBoundingClientRect(), l = $$('th[data-col]', root), t = l.find(h => { const r = h.getBoundingClientRect(); return this.x < r.left + r.width / 2; }), r = (t || l.at(-1)).getBoundingClientRect(), x = t ? r.left : r.right; at.before = t ? t.dataset.col : null; put(this.line, clamp(x, $('th.nm', root).getBoundingClientRect().right, tw.right) - 1.5, tw.top, 3, tw.height); },
+        done() { const l = shownCols(), i = l.indexOf(id); if (at.before === undefined || at.before === id || at.before === (l[i + 1] ?? null)) return; moveCol(id, at.before); } });
+    } else {
+      const id = el.dataset.row, table = el.matches('tr'), board = !!el.closest('.board'), flat = table || board, groupAt = n => shownGroups ? shownGroups[+(table ? (() => { let t = n; while (t && !t.matches('.gr')) t = t.previousElementSibling; return t; })() : n.closest('[data-g]'))?.dataset.g] : null, from = groupAt(el); let near = null, after = false, to = from;
+      startDrag(e, { el, ghost: ghost(nameOf(plainOf(id)), e), line: line(), move() { follow(this); this.aim(); }, scroll() { drift($('.lib', root), 'y', this); if (board) drift($('.board', root), 'x', this); },
+        aim() {
+          const sec = board && [...$$('.board section', root)].find(s => { const r = s.getBoundingClientRect(); return this.x >= r.left - 7 && this.x <= r.right + 7; }), l = $$(table ? 'tr[data-row],tr.gr' : board ? '.card' : '.card', sec || root), gap = n => { const r = n.getBoundingClientRect(); return flat ? Math.abs(this.y - (r.top + r.bottom) / 2) : Math.hypot(this.x - (r.left + r.right) / 2, this.y - (r.top + r.bottom) / 2); };
+          if (board && !sec) return; if (!l.length) { near = null; to = shownGroups[+sec.dataset.g]; const r = sec.getBoundingClientRect(); return put(this.line, r.left + 8, r.bottom - 4, r.width - 16, 3); }
+          const n = l.reduce((a, b) => gap(b) < gap(a) ? b : a), r = n.getBoundingClientRect(), tw = table && $('.tw', root).getBoundingClientRect();
+          if (n.matches('.gr')) { near = null; to = shownGroups[+n.dataset.g]; return put(this.line, tw.left, r.bottom - 1.5, tw.width, 3); }
+          near = n.dataset.row; after = flat ? this.y > (r.top + r.bottom) / 2 : this.x > (r.left + r.right) / 2; to = groupAt(n);
+          table ? put(this.line, tw.left, (after ? r.bottom : r.top) - 1.5, tw.width, 3) : board ? put(this.line, r.left, (after ? r.bottom + 5 : r.top - 5) - 1.5, r.width, 3) : put(this.line, (after ? r.right + 6 : r.left - 6) - 1.5, r.top, 3, r.height);
+        },
+        done() { moveRow(id, near, after, from, to); } });
+    }
+    dragging.el.classList.add('lifted'); dragging.move(); keepGoing();
+  }
+  function size(e, h) {
+    const id = h.dataset.rz, i = id === '$name' ? 0 : shownCols().indexOf(id) + 1, col = $$('.dbt col', root)[i], table = $('.dbt', root), w0 = parseFloat(col.style.width), t0 = parseFloat(table.style.width), x0 = e.clientX; let w = w0; document.body.classList.add('sizing');
+    startDrag(e, { el: h, move() { w = clamp(w0 + this.x - x0, NARROW, 900); col.style.width = w + 'px'; table.style.width = t0 + w - w0 + 'px'; }, done() { if (Math.abs(w - w0) > 1) setWidth(id, w); else noClick = 0; }, cancel: drawDb });
+  }
+  root.addEventListener('pointerdown', e => {
+    if (e.button || dragging) return; const h = e.target.closest('.rz'); if (h) { e.preventDefault(); return size(e, h); }
+    const grip = e.target.closest('.grip'), el = grip ? grip.closest('[data-row]') : e.target.closest('th[data-col]') || e.target.closest('.card[data-row]') || (e.target.closest('td.nm') && e.target.closest('tr[data-row]')); if (!el) return;
+    if (grip && e.pointerType !== 'mouse') { e.preventDefault(); return lift(e, el); }
+    press = { e, el }; if (e.pointerType !== 'mouse') wait = setTimeout(() => press && lift(press.e, press.el), 320);
+  });
+  addEventListener('pointermove', e => { if (!press || e.pointerId !== press.e.pointerId) return; const far = Math.hypot(e.clientX - press.e.clientX, e.clientY - press.e.clientY); if (e.pointerType === 'mouse') { if (far > 5) lift(e, press.el); } else if (far > 9) forget(); });
+  for (const n of ['pointerup', 'pointercancel']) addEventListener(n, forget);
+  root.addEventListener('touchmove', e => { if (dragging) e.preventDefault(); }, { passive: false }); // holding a line must not scroll the page
+  root.addEventListener('contextmenu', e => { if (dragging || press) e.preventDefault(); }); root.addEventListener('dragstart', e => e.preventDefault());
+  root.addEventListener('click', e => { if (performance.now() < noClick) { e.stopPropagation(); e.preventDefault(); noClick = 0; } }, true);
+  root.addEventListener('dblclick', e => { const h = e.target.closest('.rz'); if (h) fitCol(h.dataset.rz); });
+}
 function wireDb() {
+  wireDrag($('#v-db'));
   $('#v-db').addEventListener('input', e => { if (e.target.id === 'dq') { dbText = e.target.value; dbLimit = 150; drawDb(); } });
   $('#v-db').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const d = b.dataset; if (d.db) return openDbs(d.db); if (d.open) return openPage(d.open); if (d.cell) return void tapCell(d.cell); if (d.head) return void headMenu(d.head); if (d.dblook) return d.dblook === 'board' && !confOf(dbOn).group ? void DBDO.dbgroup().then(() => confOf(dbOn).group && setConf({ look: 'board' })) : void setConf({ look: d.dblook }); });
 }

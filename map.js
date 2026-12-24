@@ -97,7 +97,7 @@ function loadImg(blob) {
 // ---- the map itself ---------------------------------------------------
 const MapView = (() => {
   const canvas = document.getElementById('map'), c = canvas.getContext('2d');
-  const View = Object.assign({ x: 455, y: 360, s: 1 }, setting.get('view.' + World.id, {}));
+  const View = Object.assign({ x: 455, y: 360, s: 1 }, setting.get('view.' + World.key, {}));
   let W = 0, H = 0, dpr = 1, queued = false, mode = 'explore', drawing = null, tween = 0;
   let sels = [];          // the IDs picked up right now, usually one
   let several = false;    // tapping adds and removes pictures
@@ -341,7 +341,7 @@ const MapView = (() => {
 
   // ---- moving around ---------------------------------------------------
   let saveT;
-  function moved() { clearTimeout(saveT); saveT = setTimeout(() => setting.set('view.' + World.id, { x: View.x, y: View.y, s: View.s }), 400); redraw(); cb.move && cb.move(); }
+  function moved() { clearTimeout(saveT); saveT = setTimeout(() => setting.set('view.' + World.key, { x: View.x, y: View.y, s: View.s }), 400); redraw(); cb.move && cb.move(); }
   function zoomAt(px, py, f) {
     const s = clamp(View.s * f, S_MIN, S_MAX), [mx, my] = toMap(px, py);
     View.x = mx - (px - W / 2) / s; View.y = my - (py - H / 2) / s; View.s = s; moved();
@@ -650,9 +650,9 @@ const MapView = (() => {
       return save([...own, ...carried(f).filter(o => !ids.has(o.id))].filter(isPlaced).map(o => mirror(f, o, sideways, ids.has(o.id))));
     },
     // go to another canvas; each remembers where you were
-    setWorld(id) {
-      this.setMode('explore'); clearTimeout(saveT); cancelAnimationFrame(tween); setting.set('view.' + World.id, { x: View.x, y: View.y, s: View.s });
-      World.enter(id); stale = true; nameBox.clear(); labelSpot.clear(); const v = setting.get('view.' + World.id); v && !World.axes ? Object.assign(View, v) : showAll(true); redraw();
+    setWorld(id, all) {
+      this.setMode('explore'); clearTimeout(saveT); cancelAnimationFrame(tween); setting.set('view.' + World.key, { x: View.x, y: View.y, s: View.s });
+      World.enter(id, all); stale = true; nameBox.clear(); labelSpot.clear(); const v = setting.get('view.' + World.key); v && !World.axes ? Object.assign(View, v) : showAll(true); redraw();
     },
     refresh() { stale = true; nameBox.clear(); labelSpot.clear(); redraw(); },
     setSeveral(on) { flush(); several = on; cb.select && cb.select(); redraw(); },
