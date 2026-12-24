@@ -234,6 +234,11 @@ dialog form{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
 dialog label.f{display:grid;gap:5px;font-weight:600;font-size:15px}dialog label.f>*{font-weight:400}
 .btns{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
 .pre{display:flex;gap:6px;overflow-x:auto}.pre .th{width:72px;height:72px}
+.tagpick{display:grid;gap:8px}.pt{display:flex;gap:10px;align-items:baseline;font-size:15px}.pt small,.tagpick h4{color:var(--mut);font-size:14px;font-weight:600}
+.tpl{display:grid;gap:12px;max-height:34dvh;overflow:auto;padding:2px}.pg{display:grid;gap:6px}.tagpick h4{margin:0;min-height:26px;display:flex;align-items:center;gap:8px}.tagpick h4:empty{display:none}
+.tagpick h4 button{border:0;background:none;color:var(--focus);font-weight:600;padding:4px 8px;border-radius:8px}
+.newt{display:flex;align-items:center;gap:8px;justify-self:start;border:1px dashed var(--mut);border-radius:999px;min-height:38px;padding:0 14px 0 10px;background:none;font-weight:600;overflow-wrap:anywhere;text-align:start}
+.tagset{max-width:760px;margin:14px 0 20px}.seth b{font-size:19px}.tagset .taglist{margin:0 0 0 26px}.aloneh{margin:22px 0 0;font-size:17px}
 .start{display:grid;gap:10px}
 .start button{display:flex;gap:14px;align-items:center;text-align:start;border:1px solid var(--line);border-radius:14px;padding:14px;background:var(--bg)}
 .start button:hover{border-color:var(--sea2)}

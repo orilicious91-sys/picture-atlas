@@ -55,7 +55,7 @@ async function loadAll() {
 }
 
 async function save(list, { undo = true, remote = false } = {}) {
-  if (!remote && list.some(o => o.ref || (o.tag && o.t === 'place'))) list = TagMap.real(list); // from the tag map: see tags.js
+  if (!remote && list.some(o => o.ref || ((o.tag || o.set) && o.t === 'place'))) list = TagMap.real(list); // from the tag map: see tags.js
   if (!list.length) return;
   if (!remote) {
     if (undo) { S.undo.push(list.map(o => S.objs.get(o.id) || { id: o.id, t: o.t, del: true, up: 0 })); if (S.undo.length > 60) S.undo.shift(); }

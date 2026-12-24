@@ -201,7 +201,7 @@ const MapView = (() => {
     const used = [], view = Math.min(W, H);
     for (const p of places) {
       const size = Math.sqrt(p.w * p.h) * View.s, deep = chain(objs, p).length, kids = places.filter(k => k.parent === p.id);
-      const gone = kids.length ? [.9, 1.3] : [1.25, 1.9];
+      const gone = p.set ? [2.2, 3] : kids.length ? [.9, 1.3] : [1.25, 1.9];
       let a = clamp((size - 34) / 20, 0, 1) * (1 - clamp((size / view - gone[0]) / (gone[1] - gone[0]), 0, 1));
       const nid = NAME + p.id, mine = sels.includes(nid), moving = temp.get(nid); if (mine) a = 1; // a name you hold never fades
       if (p.nn || !p.name || a <= .02 || !onScreen(p) || (mode === 'shape' && p.id === shaping.id)) { nameBox.delete(p.id); continue; }
@@ -271,7 +271,7 @@ const MapView = (() => {
     const old = get(id); if (!old || !g) return;
     const now = { ...old, ...g };
     if (old.nx != null) { const [lx, ly] = toLocal(g, ...toWorld(old, old.nx * old.w, old.ny * old.h)); now.nx = lx / g.w; now.ny = ly / g.h; } // a name you placed yourself stays there
-    if (old.tag) { const done = save([now]); temp.clear(); redraw(); return done; } // on the tag map, the tag decides who belongs
+    if (old.tag || old.set) { const done = save([now, ...liveOn('place').filter(o => o.parent === id)]); temp.clear(); redraw(); return done; } // on the tag map, the tag decides who belongs
     const after = new Map(sceneObjs()).set(id, now), out = [now];
     for (const o of liveOn('place')) if (o.parent === id && inOutline(old, o.x, o.y) && !inOutline(now, o.x, o.y)) { const q = { ...o, parent: old.parent || null }; after.set(o.id, q); out.push(q); }
     for (const o of liveOn('photo')) if (isPlaced(o) && !o.back) {
@@ -311,6 +311,7 @@ const MapView = (() => {
       shownPlaces = liveOn('place').filter(isPlaced).sort(byDepth(objs)).map(o => o.id);
       shown = liveOn('photo').filter(isPlaced).sort((a, b) => (b.back ? 1 : 0) - (a.back ? 1 : 0) || (a.z || 0) - (b.z || 0) || a.up - b.up).map(o => o.id);
       counts = new Map(); onPlace = new Map(); for (const id of shown) { const o = get(id); if (o.parent && !o.back) { const l = onPlace.get(o.parent) || []; if (l.push(o) <= 60) onPlace.set(o.parent, l); } if (!o.back) for (const p of chain(objs, o)) counts.set(p.id, (counts.get(p.id) || 0) + 1); }
+      if (TagMap.on) for (const p of TagMap.sets()) counts.set(p.id, TagMap.pics(p.id).length); // a picture with two of its tags counts once
       stale = false;
     }
     drawBackground();
@@ -420,12 +421,12 @@ const MapView = (() => {
       const [lx, ly] = toLocal(p, o.x, o.y); nameBox.set(p.id, { x: o.x, y: o.y, w: o.w, h: o.h, r: o.r });
       return save([{ ...p, nx: lx / p.w, ny: ly / p.h, nk: (p.nk || 1) * o.w / o.w0, nr: o.r }]);
     }
-    const list = [...temp.values()].filter(o => o.id !== GROUP).map(o => ({ ...o, up: undefined })), mapNow = new Map(sceneObjs()), words = new Set(); let undoable = true;
+    const list = [...temp.values()].filter(o => o.id !== GROUP).map(o => ({ ...o, up: undefined })), mapNow = new Map(sceneObjs()), words = new Set(), stay = new Set(); let undoable = true;
     for (const o of list) mapNow.set(o.id, o);
     for (const o of list) {
       if (o.back || !sels.includes(o.id)) continue;
       if (TagMap.on) {
-        if (o.t === 'place') { o.parent = null; continue; }
+        if (o.t === 'place') { const did = o.set ? null : TagMap.join(o, placeAt(mapNow, o.x, o.y, new Set([o.id]))); if (did) { words.add(did.say); if (did.stay) { undoable = false; stay.add(o.id); } } continue; }
         const said = TagMap.land(o, mapNow.get(o.parent), placeAt(mapNow, o.x, o.y)); if (said) { words.add(said[0]); undoable = said[1]; } continue;
       }
       let p = placeAt(mapNow, o.x, o.y, o.t === 'place' ? new Set([o.id, ...descendants(sceneObjs(), o.id).map(k => k.id)]) : null);
@@ -433,7 +434,7 @@ const MapView = (() => {
       const pid = p ? p.id : null;
       if (pid !== (get(o.id)?.parent || null)) { o.parent = pid; words.add(p ? `Now on ${p.name || p.form || 'a place'}` : 'Not on a place now'); }
     }
-    const done = save(list); temp.clear(); redraw(); // the new version is in memory at once
+    const done = save(stay.size ? list.filter(o => !stay.has(o.id) && !stay.has(o.parent)) : list); temp.clear(); redraw(); // the new version is in memory at once
     if (words.size === 1) cb.toast && cb.toast([...words][0], undoable);
     cb.live && cb.live();
     await done;
@@ -639,7 +640,7 @@ const MapView = (() => {
     setMode(m) { flush(); mode = m; byHold = false; several = false; drawing = null; temp.clear(); canvas.style.cursor = ''; if (m !== 'arrange') setSels([]); else setSels(sels); },
     select(id) { flush(); several = false; setSels(id ? [].concat(id) : []); },
     hold(ids) { flush(); mode = 'arrange'; byHold = true; several = false; setSels([].concat(ids)); }, // pick up, and let go with a tap elsewhere
-    get focus() { return mode === 'shape' ? shaping.id : sels.length === 1 ? sels[0].replace(NAME, '').split('@')[0] : null; }, // the one thing being worked on
+    get focus() { return mode === 'shape' ? shaping.id : sels.length === 1 ? sels[0].replace(NAME, '').split(/[@~]/)[0] : null; }, // the one thing being worked on
     holdName(id) { this.hold(NAME + id); },
     flip(sideways) { // mirror everything picked up, with whatever stands on it
       flush(); const f = subject(true); if (!f || locked()) return;
