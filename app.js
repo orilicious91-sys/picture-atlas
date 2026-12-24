@@ -1,11 +1,11 @@
 // ---------------------------------------------------------------
-// app.js : everything you see around the map. The library, the page
+// app.js : everything you see around the canvas. The library, the page
 // of each object, the windows that ask questions, adding pictures.
+// The Database tab and the properties are in db.js.
 // ---------------------------------------------------------------
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const nameOf = o => o.name || o.form || 'Untitled'; // a shape without a name is called Rectangle, Circle...
-const swatch = p => `<span class="sw" style="--k:${colourOf(p)}${Math.round(opacityOf(p) * 255).toString(16).padStart(2, '0')};--k2:${colourOf(p)}"></span>`;
+const swatch = p => { const k = hueOf(p); return `<span class="sw" style="--k:${k}${Math.round(opacityOf(p) * 255).toString(16).padStart(2, '0')};--k2:${k}"></span>`; };
 const fmtDate = d => { const [y, m, n] = d.split('-').map(Number); return new Date(y, m - 1, n).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); };
 const size = b => b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
 $$('[data-ic]').forEach(e => { e.innerHTML = ic(e.dataset.ic); });
@@ -44,30 +44,40 @@ const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAI
 const thumb = o => `<img class="th" src="${BLANK}" alt="" referrerpolicy="no-referrer" data-th="${o.id}" style="background:${/^#[0-9a-f]{6}$/.test(o.col || '') ? o.col : 'var(--soft)'}">`;
 const hydrate = root => $$('[data-th]', root).forEach(i => seen.observe(i));
 
-// ---- places in lists ---------------------------------------------------
-const kidsOf = id => live('place').filter(p => (get(p.parent) ? p.parent : null) === (id || null)).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
-function placeTree(id = null, d = 0, out = []) { for (const p of kidsOf(id)) { if (out.some(([q]) => q.id === p.id)) continue; out.push([p, d]); placeTree(p.id, d + 1, out); } return out; }
-function countPics() { const n = new Map(); for (const o of live('photo')) for (const p of chain(S.objs, o)) n.set(p.id, (n.get(p.id) || 0) + 1); return n; }
-const placeOptions = (sel, skip = new Set(), top) => top + placeTree().filter(([p]) => !skip.has(p.id)).map(([p, d]) => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${'\u2003'.repeat(d)}${esc(nameOf(p))}</option>`).join('');
-const allTags = () => { const n = new Map(); for (const o of live('photo')) for (const t of o.tags || []) { const k = fold(t), e = n.get(k); e ? e.n++ : n.set(k, { t, n: 1 }); } return [...n.values()].sort((a, b) => b.n - a.n || a.t.localeCompare(b.t)); };
+// ---- categories and tags in lists -------------------------------------------
+const hueOf = o => isHex(o.color) ? o.color : o.id === NONE ? '#93a4b1' : World.first(o.id);
+const coverOf = c => c.cover === 'none' ? null : S.objs.get(c.cover)?.t === 'photo' && !S.objs.get(c.cover).del ? S.objs.get(c.cover) : World.picsIn(c.id).at(-1) || null;
+const face = o => o.t === 'photo' ? thumb(o) : o.t === 'cat' && !o.del && coverOf(o) ? thumb(coverOf(o)) : o.t === 'entry' ? `<span class="ini" style="--k:${World.first(o.id)}">${esc([...nameOf(o)][0] || '?')}</span>` : swatch(o);
+const realCat = id => isCat(id) && !SYSTEM.has(id) && !!plainOf(id);
+function catTree(id = null, d = 0, out = []) { for (const c of World.kidsOf(id)) { out.push([c, d]); catTree(c.id, d + 1, out); } return out; }
+const pathName = id => World.path(id).map(c => c.name).join(' › ') || World.nameOf(id);
+const catOptions = (now, none = 'No category', skip = new Set()) => `<option value="">${none}</option>` + catTree().filter(([c]) => !skip.has(c.id)).map(([c, d]) => `<option value="${c.id}" ${c.id === now ? 'selected' : ''}>${'\u2003'.repeat(d)}${esc(c.name)}</option>`).join('');
+const catItems = (skip = new Set()) => catTree().filter(([c]) => !skip.has(c.id)).map(([c, d]) => ({ id: c.id, name: c.name, d, icon: mini({ ...c, color: hueOf(c) }) }));
+// a window with a few big buttons; gives back the one you chose
+async function choose(title, options, hint = '') { const f = await ask(title, `${hint ? `<p class="hint">${hint}</p>` : ''}<div class="start">${options.filter(Boolean).map(([v, i, b, s]) => `<button value="${v}">${ic(i)}<span><b>${b}</b>${s ? `<small>${s}</small>` : ''}</span></button>`).join('')}</div><div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true }); return f?.choice || null; }
 
 // ---- choosing tags by tapping them ---------------------------------------
 // Used wherever tags are asked for. What is chosen sits in a hidden field; the
-// search box finds a tag, or makes a new one.
-const tagSets = () => TagMap.sets().sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }));
+// search box finds a tag, or makes a new one. A tag is written in a picture as
+// its "word". Two tags may have the same name; then the second word carries a
+// hidden mark, so they never mix.
+const apart = name => name + MARK + newId('M', new Map()).slice(2);
+function wordFor(name) { // the tag you mean when you type this name
+  const l = World.tags().filter(t => fold(t.name) === fold(name)), near = l.find(t => t.cat && World.sub(World.id).has(t.cat)) || l[0];
+  return near ? near.word : World.tag(tagKey(name)) ? apart(name) : name;
+}
 function pickList(chosen, typed) {
-  const q = fold(typed.trim()), on = new Set(chosen.map(tagKey)), lands = [...TagMap.lands()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), known = new Map(lands.map(o => [o.tag, o])), sets = tagSets(), used = new Set();
-  const chip = t => `<button type="button" class="tagb" data-pickt="${esc(t)}" aria-pressed="${on.has(tagKey(t))}">${esc(t)}</button>`, group = (title, list, set) => list.length ? `<div class="pg"><h4>${title}${set && !q ? `<button type="button" data-pickset="${set}">${list.every(t => on.has(tagKey(t))) ? 'None' : 'All'}</button>` : ''}</h4><div class="chips">${list.map(chip).join('')}</div></div>` : '';
-  const fits = o => o.tag.includes(q), fresh = chosen.filter(t => !known.has(tagKey(t))), words = parseTags(typed).filter(t => !known.has(tagKey(t)) && !on.has(tagKey(t)));
-  let h = words.length ? `<button type="button" class="newt" data-newt="${esc(words.join(','))}">${ic('plus', 17)}<span>Create ${esc(words.join(', '))}</span></button>` : '';
-  h += group('New', fresh);
-  for (const s of sets) { const all = (s.has || []).map(k => known.get(k)).filter(Boolean); all.forEach(o => used.add(o.tag)); h += group(esc(nameOf(s)), (fold(nameOf(s)).includes(q) ? all : all.filter(fits)).map(o => o.name), s.id); }
-  h += group(sets.length ? 'Not in a set' : '', lands.filter(o => !used.has(o.tag) && fits(o)).map(o => o.name));
-  return h || `<p class="hint">${lands.length ? 'No tag matches.' : 'No tags yet. Type a name to create your first one.'}</p>`;
+  const q = fold(typed.trim()), on = new Set(chosen.map(tagKey)), all = World.tags().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const chip = (w, n) => `<button type="button" class="tagb" data-pickt="${esc(w)}" aria-pressed="${on.has(tagKey(w))}">${esc(n)}</button>`, group = (title, list, whole) => list.length ? `<div class="pg"><h4>${title}${whole && !q ? `<button type="button" data-pickset>${list.every(([w]) => on.has(tagKey(w))) ? 'None' : 'All'}</button>` : ''}</h4><div class="chips">${list.map(([w, n]) => chip(w, n)).join('')}</div></div>` : '';
+  const fits = t => fold(t.name).includes(q), pair = t => [t.word, t.name], fresh = chosen.filter(w => !World.tag(tagKey(w))).map(w => [w, tagName(w)]), words = parseTags(typed).filter(n => !all.some(t => fold(t.name) === fold(n)) && !fresh.some(([, m]) => fold(m) === fold(n)));
+  let h = words.length ? `<button type="button" class="newt" data-newt="${esc(words.join(','))}">${ic('plus', 17)}<span>Create ${esc(words.join(', '))}</span></button>` : ''; h += group('New', fresh);
+  const tree = catTree(); for (const [c] of tree) { const l = all.filter(t => t.cat === c.id); h += group(esc(pathName(c.id)), (fold(c.name).includes(q) ? l : l.filter(fits)).map(pair), true); }
+  h += group(tree.length ? 'No category' : '', all.filter(t => !t.cat && fits(t)).map(pair));
+  return h || `<p class="hint">${all.length ? 'No tag matches.' : 'No tags yet. Type a name to create your first one.'}</p>`;
 }
 const chosenLine = c => c.length ? `${c.length} chosen` : '';
 const tagPick = (name, chosen = [], label = 'Tags') => `<div class="tagpick" role="group" aria-label="${label}"><div class="pt"><b>${label}</b><small>${chosenLine(chosen)}</small></div><input type="hidden" name="${name}" value="${esc(chosen.join(','))}"><input type="search" class="tpq" name="${name}+" placeholder="Find a tag or create one" aria-label="Find a tag or create one" autocomplete="off" enterkeyhint="done"><div class="tpl">${pickList(chosen, '')}</div></div>`;
-const pickedTags = (f, name) => f ? parseTags([f.get(name), f.get(name + '+')].join(',')) : [];
+const pickedTags = (f, name) => f ? parseTags([f.get(name), ...parseTags(f.get(name + '+')).map(wordFor)].join(',')) : [];
 function repick(box, chosen, keep) {
   const q = $('.tpq', box), l = $('.tpl', box), top = l.scrollTop; if (chosen) $('[type=hidden]', box).value = chosen.join(','); if (!keep) q.value = '';
   const now = parseTags($('[type=hidden]', box).value); l.innerHTML = pickList(now, q.value); l.scrollTop = top; $('.pt small', box).textContent = chosenLine(now);
@@ -75,27 +85,70 @@ function repick(box, chosen, keep) {
 document.addEventListener('input', e => { if (e.target.matches('.tpq')) repick(e.target.closest('.tagpick'), null, true); });
 document.addEventListener('keydown', e => { // Enter in the search box takes what is typed
   if (e.key !== 'Enter' || !e.target.matches?.('.tpq') || !e.target.value.trim()) return;
-  e.preventDefault(); e.stopPropagation(); const box = e.target.closest('.tagpick'), lands = TagMap.lands(); repick(box, parseTags([$('[type=hidden]', box).value, ...parseTags(e.target.value).map(t => lands.find(o => o.tag === tagKey(t))?.name || t)].join(',')));
+  e.preventDefault(); e.stopPropagation(); const box = e.target.closest('.tagpick'); repick(box, parseTags([$('[type=hidden]', box).value, ...parseTags(e.target.value).map(wordFor)].join(',')));
 }, true);
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-pickt],[data-pickset],[data-newt]'); if (!b) return;
   const box = b.closest('.tagpick'), now = parseTags($('[type=hidden]', box).value), d = b.dataset;
   if (d.pickt) { const k = tagKey(d.pickt), has = now.some(t => tagKey(t) === k); return repick(box, has ? now.filter(t => tagKey(t) !== k) : [...now, d.pickt]); }
-  if (d.newt) return repick(box, parseTags([...now, d.newt].join(',')));
+  if (d.newt) return repick(box, parseTags([...now, ...parseTags(d.newt).map(wordFor)].join(',')));
   const all = $$('[data-pickt]', b.closest('.pg')).map(x => x.dataset.pickt), off = all.every(t => now.some(x => tagKey(x) === tagKey(t))), ks = new Set(all.map(tagKey)); repick(box, off ? now.filter(t => !ks.has(tagKey(t))) : parseTags([...now, ...all].join(',')));
 });
 
-// Put pictures into a place (each gets a free spot there) or back in the inbox.
-async function moveTo(ids, dest) {
-  const p = dest && get(dest), now = new Map(S.objs), out = [];
-  const pics = ids.map(get).filter(o => o && o.t === 'photo');
-  if (p) {
-    const n = live('photo').filter(o => o.parent === p.id).length + pics.length, sz = clamp(Math.sqrt(areaOf(p) / n / 1.9), .5, 34);
-    for (const o of pics) { const q = { ...o, parent: p.id, ...freeSpot(now, p, o.ar || 1, sz), z: topZ() }; now.set(o.id, q); out.push(q); }
-  } else for (const o of pics) out.push({ ...o, parent: null, x: null, y: null });
-  await save(out);
+// ---- making and moving categories and tags ------------------------------------
+async function makeCat(name, parent) { const id = newId('C', S.objs); await save([{ id, t: 'cat', name, parent: parent || null, note: '', props: {}, added: Date.now() }]); return id; }
+const tagRecord = (word, cat) => ({ id: tagId(tagKey(word)), t: 'tagland', tag: tagKey(word), name: tagName(word), word, cat: cat || null, made: true, fit: true, note: '', props: {}, added: Date.now() });
+async function makeTag(name, cat) { const w = wordFor(parseTags(name)[0] || name), t = World.tag(tagKey(w)); if (t) return t.id; const o = tagRecord(w, cat); await save([o]); return o.id; }
+const nameField = (label, ph) => `<label class="f">Name<input type="text" name="name" required maxlength="60" placeholder="${ph}" autocomplete="off"></label>`;
+const spotFor = (id, s) => s ? [{ ...World.record(), at: { ...(World.record().at || {}), [id]: { x: s.x, y: s.y } } }] : []; // where it stands on this canvas
+const lookFrom = s => s ? { pts: s.pts, w: s.w, h: s.h, cor: !!s.cor, form: s.form || null } : {};
+
+async function newCat(parent, s) {
+  if (parent === undefined) parent = realCat(World.id) ? World.id : null;
+  const f = await ask('New category', `${nameField('Name', 'Season')}${catTree().length ? `<label class="f">Inside<select name="cat">${catOptions(parent, 'Nothing, it is a main category')}</select></label>` : ''}<p class="hint">It becomes a portal. Its canvas shows every picture that has one of its tags.</p>`, 'Create'), name = f?.get('name').replace(/\s+/g, ' ').trim(); if (!name) return;
+  const up = f.get('cat') || null, twin = World.kidsOf(up).find(c => fold(c.name) === fold(name)); if (twin) { toast(`${twin.name} already exists there`); return locate(twin.id); }
+  const id = newId('C', S.objs), here = view === 'map' && (up || ROOT) === World.id;
+  await save([{ id, t: 'cat', name, parent: up, note: '', props: {}, added: Date.now(), ...lookFrom(s) }, ...(here ? spotFor(id, s) : [])]);
+  toast(`${name} created`, { undo: true }); if (here) { MapView.hold(id); drawDeck(); if (s) MapView.reveal(); else MapView.show([get(id)], .5); }
 }
-const topZ = () => (setting.z = Math.max(setting.z || 0, ...live('photo').map(o => o.z || 0)) + 1);
+async function newTag(s, cat) {
+  const inside = view === 'map' && realCat(World.id); if (cat === undefined) cat = inside ? World.id : null;
+  const f = await ask('New tag', `${nameField('Name', 'golden hour')}${catTree().length ? `<label class="f">Category<select name="cat">${catOptions(cat)}</select></label>` : ''}`, 'Create'), name = parseTags(f?.get('name'))[0]; if (!name) return;
+  cat = f.get('cat') || null; const twins = World.tags().filter(t => fold(t.name) === fold(name)), same = twins.find(t => t.cat === cat); let word = name;
+  if (same) { toast(`${same.name} already exists there`); return locate(same.id); }
+  if (twins.length) {
+    const t = twins[0], to = cat ? pathName(cat) : 'no category', w = await choose(`There is already a tag ${esc(name)}`, [['use', 'corner-down-right', `Move it to ${esc(to)}`, `It is in ${esc(t.cat ? pathName(t.cat) : 'no category')} now, on ${plural(t.pics.length, 'picture')}.`], ['new', 'plus', 'Make a separate tag', 'Same name, another meaning. They never mix.']]);
+    if (!w) return; if (w === 'use') { await save([{ ...World.tagObj(t.id), cat, made: true }]); toast(`${name} is now in ${to}`, { undo: true }); return locate(t.id); } word = apart(name);
+  } else if (World.tag(tagKey(name))) word = apart(name);
+  const o = tagRecord(word, cat), m = s && Math.sqrt(s.w * s.h), here = view === 'map' && World.mode === 'tags' && (World.id === EVERY || (cat ? World.sub(World.id).has(cat) : World.id === NONE));
+  await save([{ ...o, color: setting.get('fill', '#ffd166'), ...(s ? { ...lookFrom(s), fit: false, pu: Math.min(34, m / 4) / m } : {}) }, ...(here ? spotFor(o.id, s) : [])]);
+  if (here && s) { MapView.hold(o.id); openPaint([o.id]); drawDeck(); MapView.reveal(); toast(`${name} created. Choose its colour`); } else toast(`${name} created`, { undo: true });
+}
+async function setParent(ids, parent) {
+  const l = ids.filter(id => realCat(id) && id !== parent && (plainOf(id).parent || null) !== (parent || null)); if (l.some(id => parent && World.sub(id).has(parent))) return toast('A category cannot go inside itself');
+  if (!l.length) return; await save(l.map(id => ({ ...plainOf(id), parent: parent || null }))); toast(`${l.length === 1 ? nameOf(plainOf(l[0])) : plural(l.length, 'category').replace('categorys', 'categories')} moved ${parent ? 'into ' + World.nameOf(parent) : 'to Home'}`, { undo: true });
+}
+async function pickParent(o) { const r = await pickFrom(`Where does ${esc(nameOf(o))} go?`, catItems(World.sub(o.id)), o.parent ? [o.parent] : [], { one: true, create: true, none: 'Nothing, it is a main category' }); if (r) await setParent([o.id], r.made[0] ? await makeCat(r.made[0], null) : r.ids[0] || null); }
+async function pickTagCat(ids) {
+  const l = ids.map(World.tagObj).filter(Boolean), r = await pickFrom(l.length === 1 ? `Category of ${esc(nameOf(l[0]))}` : `Category of ${l.length} tags`, catItems(), l.length === 1 && l[0].cat ? [l[0].cat] : [], { one: true, create: true, none: 'No category' }); if (!r) return;
+  const cat = r.made[0] ? await makeCat(r.made[0], null) : r.ids[0] || null; await save(l.map(o => ({ ...World.tagObj(o.id), cat, made: true }))); toast(`${l.length === 1 ? nameOf(l[0]) : l.length + ' tags'} ${cat ? 'now in ' + pathName(cat) : 'without a category'}`, { undo: true });
+}
+async function pickCatTags(id) { // all the tags of one category at once
+  const was = World.tags().filter(t => t.cat === id).map(t => t.id), r = await pickFrom(`Tags in ${esc(World.nameOf(id))}`, World.tags().sort((a, b) => a.name.localeCompare(b.name)).map(t => ({ id: t.id, name: t.name, html: `${esc(t.name)}${t.cat && t.cat !== id ? ` <small>${esc(pathName(t.cat))}</small>` : ''}`, icon: mini({ id: t.id, color: t.color }) })), was, { create: true, hint: 'A tag has one category. Choosing it here takes it out of the other one.' }); if (!r) return;
+  const out = [...r.ids.filter(x => !was.includes(x)).map(x => ({ ...World.tagObj(x), cat: id, made: true })), ...was.filter(x => !r.ids.includes(x)).map(x => ({ ...World.tagObj(x), cat: null, made: true })), ...r.made.flatMap(parseTags).map(n => tagRecord(World.tag(tagKey(n)) ? apart(n) : n, id))]; if (out.length) { await save(out); toast('Saved', { undo: true }); }
+}
+async function pickTags(o) { const f = await ask('Tags', tagPick('tags', o.tags || [], 'Tags of ' + esc(nameOf(o)))); if (f) await patch(o.id, { tags: pickedTags(f, 'tags') }); }
+async function addTags(ids) {
+  const n = plural(ids.length, 'picture'), f = await ask(`Tag ${n}`, tagPick('v', [], 'Tags to add'), 'Add tags'), t = pickedTags(f, 'v'); if (!t.length) return false;
+  await save(ids.map(plainOf).filter(Boolean).map(o => ({ ...o, tags: parseTags([...(o.tags || []), ...t].join(',')) }))); toast(`${t.map(World.labelOf).join(', ')} added to ${n}`, { undo: true }); return true;
+}
+async function pickCats(list) { // put pictures in a category directly, without a tag
+  const one = list.length === 1 && list[0], via = one ? World.catsOf(one).filter(c => !(one.cats || []).includes(c.id)) : [];
+  const r = await pickFrom(one ? `Categories of ${esc(nameOf(one))}` : `Add ${list.length} pictures to`, catItems(), one ? (one.cats || []).filter(realCat) : [], { create: true, hint: via.length ? `Its tags already put it in ${esc(via.map(c => c.name).join(', '))}.` : '' }); if (!r) return false;
+  const ids = [...r.ids]; for (const n of r.made) ids.push(await makeCat(n, null)); await save(list.map(o => ({ ...o, cats: one ? ids : [...new Set([...(o.cats || []), ...ids])] }))); toast('Saved', { undo: true }); return true;
+}
+const pickPicture = (title, now, pics, more = {}, first = []) => pickFrom(title, [...first, ...pics.map(p => ({ id: p.id, name: nameOf(p), icon: thumb(p) }))], now ? [now] : [], { one: true, ...more });
+async function pickCover(id) { const c = plainOf(id), r = await pickPicture(`Cover of ${esc(nameOf(c))}`, c.cover, [...World.picsIn(id)].reverse(), { none: 'The newest picture' }, [{ id: 'none', name: 'No picture, only its colour' }]); if (r) await save([{ ...c, cover: r.ids[0] || null }]); }
 
 // ---- adding pictures ------------------------------------------------------
 const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', avif: 'image/avif', bmp: 'image/bmp' };
@@ -125,17 +178,16 @@ async function readPicture(file) {
   return { full, thumb: small.blob, iw: small.w, ih: small.h, ar: small.w / small.h, col: averageColour(small.canvas), ext: EXT[full.type] || 'jpg', bytes: full.size, date: type === 'image/jpeg' ? exifDate(await file.slice(0, 262144).arrayBuffer()) : null };
 }
 
-async function addFiles(files, dest) {
+async function addFiles(files, dest = currentCat()) {
   files = [...files].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|svg|avif|bmp|heic)$/i.test(f.name || ''));
   if (!files.length) return toast('No pictures in there');
-  if (dest === undefined) dest = currentPlace();
   const prev = files.slice(0, 14).map(f => URL.createObjectURL(f));
   const f = await ask(`Add ${plural(files.length, 'picture')}`, `<div class="pre">${prev.map(u => `<img class="th" src="${u}" alt="">`).join('')}</div>${whereAndTags(dest)}`, 'Add');
   prev.forEach(URL.revokeObjectURL);
   if (f) await addItems(files.map(file => ({ file })), f);
 }
-const whereAndTags = dest => `<label class="f">Where<select name="place">${placeOptions(dest, new Set(), '<option value="">Inbox, I will place them later</option>')}</select></label>
-    ${tagPick('tags', parseTags(currentTag()), 'Tags for all of them')}`;
+const whereAndTags = dest => `${catTree().length ? `<label class="f">Category<select name="cat">${catOptions(dest)}</select></label>` : ''}
+    ${tagPick('tags', currentTag(), 'Tags for all of them')}`;
 
 // The two ways to add: a file from this device, or the address of a picture online.
 async function addPictures() {
@@ -182,7 +234,7 @@ async function lookAt(url) {
   if (!data) try { const i = await loadUrl(url); return { link: url, name, w: i.naturalWidth || 1000, h: i.naturalHeight || 1000, show: url }; } catch (_) { }
   return { bad: navigator.onLine ? 'none' : 'offline' };
 }
-async function addUrls(start = '', dest = currentPlace()) {
+async function addUrls(start = '', dest = currentCat()) {
   const seenUrls = new Map(); let now = [], timer;
   const f = await ask('Add from a URL', `<label class="f">Address of the picture<textarea name="urls" rows="3" placeholder="https://…" autocapitalize="off" autocomplete="off" spellcheck="false">${esc(start)}</textarea></label>
     <p class="hint" id="urlhelp">For several pictures, put each address on its own line. To get an address, hold your finger on a picture (or right-click it) and copy the image address.</p><ul class="binlist urls" id="urllist" aria-live="polite" hidden></ul>${whereAndTags(dest)}`, 'Add', { onopen(d) {
@@ -203,9 +255,9 @@ async function addUrls(start = '', dest = currentPlace()) {
 
 // both ways end here
 async function addItems(items, f) {
-  const tags = pickedTags(f, 'tags'), place = f.get('place') || null, known = new Set(live('photo').flatMap(o => [o.hash, o.link]).filter(Boolean)), made = [];
+  const tags = pickedTags(f, 'tags'), cat = f.get('cat') || null, known = new Set(live('photo').flatMap(o => [o.hash, o.link]).filter(Boolean)), made = [];
   let twice = 0, bad = 0, full = false;
-  const object = (id, i, more) => ({ id, t: 'photo', parent: null, x: null, y: null, w: 0, h: 0, r: 0, z: 0, shape: 'round', fit: 'stretch', tags, props: {}, note: '', added: Date.now() + i, ...more });
+  const object = (id, i, more) => ({ id, t: 'photo', shape: 'round', fit: 'stretch', tags, cats: cat ? [cat] : [], props: {}, note: '', added: Date.now() + i, ...more });
   for (const [i, { file, link, name, src, w, h }] of items.entries()) {
     if (items.length > 2) toast(`Adding ${i + 1} of ${items.length}`);
     try {
@@ -219,58 +271,84 @@ async function addItems(items, f) {
     } catch (e) { if (e?.name === 'QuotaExceededError') { full = true; break; } console.warn(name || file?.name, e); bad++; }
   }
   if (made.length) {
-    if (place) { // work out the spots first, then save once, so Undo takes one step
-      const p = get(place), now = new Map(S.objs), n = live('photo').filter(o => o.parent === place).length + made.length, sz = clamp(Math.sqrt(areaOf(p) / n / 1.9), .5, 34);
-      for (const o of made) { Object.assign(o, { parent: place, z: topZ() }, freeSpot(now, p, o.ar, sz)); now.set(o.id, o); }
-    }
-    await save(made);
+    await save([...made, ...tags.filter(w => !World.tag(tagKey(w))).map(w => tagRecord(w, cat))]); // a tag you just made goes in the category you chose
     navigator.storage?.persist?.(); // ask the browser never to clear this to save space
-    if (view === 'map' && place && !TagMap.on) MapView.show([get(place)], .8);
-    if (view === 'map' && TagMap.on && tags.length) MapView.show(tags.map(t => get(tagId(tagKey(t)))), .8);
+    if (view === 'map') { const l = made.flatMap(o => World.of(o.id)); if (l.length) MapView.show(l.map(v => v.parent ? get(v.parent) : v), .86); }
     if (!setting.get('knowsHold')) setTimeout(() => toast('Hold anything to pick it up'), 3400);
   }
-  toast([full ? 'This device is out of space' : '', made.length ? `${plural(made.length, 'picture')} added` : '', twice ? `${twice} already here, skipped` : '', bad ? `${bad} could not be opened` : ''].filter(Boolean).join('. ') || 'Nothing added');
+  toast([full ? 'This device is out of space' : '', made.length ? `${plural(made.length, 'picture')} added${view === 'map' && World.id === ROOT ? cat ? ` to ${World.nameOf(cat)}` : '' : ''}` : '', twice ? `${twice} already here, skipped` : '', bad ? `${bad} could not be opened` : ''].filter(Boolean).join('. ') || 'Nothing added');
 }
-// the place you are looking at is the likely one to add to
-function currentPlace() {
-  const o = openId && get(openId);
-  if (o?.t === 'place' && !isTagThing(o.id)) return o.id;
-  if (view === 'library' && get(folder)?.t === 'place' && !isTagThing(folder)) return folder;
-  return '';
-}
+// the category and the tag you are looking at are the likely ones to add to
+function currentCat() { const o = openId && plainOf(openId); return o?.t === 'cat' && realCat(o.id) ? o.id : view === 'library' && realCat(folder) ? folder : view === 'map' && realCat(World.id) ? World.id : o?.t === 'tagland' ? o.cat : null; }
+function currentTag() { const id = openId || (view === 'map' && MapView.focus), t = isTag(id) && World.tagObj(id); return t ? [t.word] : []; }
 
-// on the tag map, the island you have open or picked up is the likely tag
-function currentTag() { const o = view === 'map' && TagMap.on && get(openId || MapView.focus); return o?.tag ? o.name : ''; }
-
-// ---- where we are: #map, #map/P-7K3QX, #library@L-BEACH/P-7K3QX -----------
+// ---- where we are: #map@C-SUMMR/P-7K3QX, #library@C-SUMMR/P-7K3QX, #db/E-… -----------
 let view = 'map', openId = null, folder = 'all';
-const mapHash = id => (TagMap.on ? '#tags' : '#map') + (id ? '/' + id : '');
+const VIEWS = ['map', 'library', 'taglist', 'db', 'data'];
+const mapHash = (id, world = World.id) => '#map' + (world === ROOT ? '' : '@' + world) + (id ? '/' + id : '');
 const go = (v, id, f) => { const h = v === 'map' ? mapHash(id) : '#' + v + (v === 'library' && f && f !== 'all' ? '@' + f : '') + (id ? '/' + id : ''); if (location.hash !== h) location.hash = h; else route(); };
 const openPage = id => go(view === 'data' ? 'map' : view, id, folder);
+const enter = (world, id) => { const h = mapHash(id, world); if (location.hash !== h) location.hash = h; else route(); };
 function route() {
-  const m = /^#(map|tags|library|taglist|data)(?:@([\w-]+))?(?:\/([\w-]+))?/.exec(location.hash) || [0, TagMap.on ? 'tags' : 'map'];
-  const v = m[1] === 'tags' ? 'map' : m[1], was = view;
-  if (v === 'map' && (m[1] === 'tags') !== TagMap.on) MapView.setWhich(m[1] === 'tags'); view = v; if (v === 'library') folder = m[2] || 'all';
-  openId = m[3] && v !== 'taglist' && get(m[3]) ? m[3] : null;
+  const m = /^#(map|library|taglist|db|data)(?:@([\w-]+))?(?:\/([\w-]+))?/.exec(location.hash) || [0, 'map'], v = m[1], was = view, world = m[2] || ROOT;
+  view = v; if (v === 'library') folder = m[2] || 'all';
+  if (v === 'map' && world !== World.id) { painting = false; if (was === 'map') arrive(); MapView.setWorld(world); }
+  openId = m[3] && plainOf(m[3]) ? m[3] : null;
   document.body.dataset.view = v; if (!wide()) pinned = false; // on a phone the panel covers the map, so moving on closes it
-  for (const n of ['map', 'library', 'taglist', 'data']) $('#v-' + n).hidden = n !== v;
+  for (const n of VIEWS) $('#v-' + n).hidden = n !== v;
   $$('.top nav a').forEach(a => a.dataset.v === v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  $('.top nav [data-v=map]').href = mapHash(); $('#newlab').textContent = TagMap.on ? 'New tag' : 'New place';
-  $$('.which button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.which === 'tags') === TagMap.on));
   if (was !== v) picked.clear(), picking = false;
   MapView.setOpen(openId); panelFor = null; draw();
 }
 addEventListener('hashchange', route);
 function draw() {
-  if (view === 'library') drawLibrary(); if (view === 'taglist') drawTagList(); if (view === 'data') drawData();
-  if (TagMap.on && view === 'map') queueMicrotask(TagMap.settle);
-  $('#notags').hidden = !(TagMap.on && !TagMap.all().length);
+  if (view === 'map') {
+    World.objs(); const h = /^#map@([\w-]+)/.exec(location.hash)?.[1]; if (h && h !== World.id && !SYSTEM.has(h) && !realCat(h)) { history.replaceState(null, '', mapHash()); openId = null; MapView.setWorld(World.id); } // the category you were in is gone
+    queueMicrotask(World.settle); drawWhere();
+  }
+  $('.top nav [data-v=map]').href = view === 'map' ? '#map' : mapHash(); // pressing it again goes to Home
+  if (view === 'library') drawLibrary(); if (view === 'taglist') drawTagList(); if (view === 'db') drawDb(); if (view === 'data') drawData();
   drawPanel(); drawDeck();
   $('#undo').disabled = !S.undo.length;
 }
+// going through a portal: fly in, fade, arrive
+const noMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function arrive() { const c = $('#map'); c.classList.remove('leave', 'arrive'); if (noMotion()) return; void c.offsetWidth; c.classList.add('arrive'); setTimeout(() => c.classList.remove('arrive'), 420); }
+function throughPortal(o) {
+  if (noMotion()) return enter(o.id); const from = World.id, { x, y, s } = MapView.view, seenFrom = { x, y, s }; MapView.show([o], 1.7); $('#map').classList.add('leave');
+  setTimeout(() => { $('#map').classList.remove('leave'); if (view === 'map' && World.id === from) { enter(o.id); setTimeout(() => setting.set('view.' + from, seenFrom), 50); } }, 240); // coming back, you find it as you left it
+}
+
+// the path at the top: Home › Season › Summer, and how this canvas is arranged
+const byOf = m => m.startsWith('by:') ? columnOf('photo', m.slice(3)) : null;
+const modeName = () => { const w = World.record(), m = World.mode; return m === 'free' ? 'Each alone' : m === 'axes' ? [w.ax, w.ay].map(id => columnOf('photo', id)?.name).filter(Boolean).join(' × ') || 'Two properties' : byOf(m) ? 'By ' + byOf(m).name.toLowerCase() : 'By tag'; };
+function drawWhere() {
+  const id = World.id, root = id === ROOT, l = SYSTEM.has(id) ? (root ? [] : [{ id, name: World.nameOf(id) }]) : World.path(id), a = World.axes, el = $('#where');
+  el.innerHTML = `<div class="path"><button type="button" data-world="${ROOT}" ${root ? 'aria-current="page"' : ''} aria-label="Home">${ic('house', 18)}${root || !l.length ? 'Home' : ''}</button>${l.map((c, i) => `<i aria-hidden="true">›</i><button type="button" ${i === l.length - 1 ? 'data-do="about" aria-current="page"' : `data-world="${c.id}"`}>${esc(c.name)}</button>`).join('')}</div>
+    ${root ? World.data().pics.length ? `<button type="button" class="how" data-world="${EVERY}">${ic('images', 18)}All pictures</button>` : '' : `<button type="button" class="how" data-do="arrange">${ic('chart-scatter', 18)}${esc(modeName())}</button>`}`;
+  const p = $('.path', el); p.scrollLeft = p.scrollWidth;
+  const empty = root ? !World.objs().size && (World.data().pics.length ? '' : 'Nothing here yet. Press New to make your first category, or add pictures.') : !World.objs().size && 'This world is empty. Add pictures, or press New to make a tag or a category in it.';
+  const note = empty || (a && !a.x?.marks.length && !a.y?.marks.length ? 'None of these pictures has a value for these properties yet.' : ''); $('#notags').hidden = !note; $('#notags').textContent = note || '';
+  if (a?.without && !note) el.insertAdjacentHTML('beforeend', `<span class="how off">${a.without} without a value</span>`);
+}
+async function arrangeWindow() {
+  const w = World.record(), m = World.mode, tag = (w.loose || []).map(World.tagObj).filter(Boolean), sel = (v, i, b, s) => [v, i, b + (v === m || (v === 'by' && byOf(m)) ? ' ✓' : ''), s];
+  const c = await choose('How should this canvas be arranged?', [sel('tags', 'tag', 'On the shapes of their tags', 'Each tag is a shape that carries its pictures.'), sel('free', 'image', 'Each picture alone', 'Put every picture where you want.'), sel('by', 'columns-3', 'Grouped by a property', byOf(m) ? `Now: ${esc(byOf(m).name)}` : 'One shape for each value: mood, place, year…'), sel('axes', 'chart-scatter', 'Spread over two properties', 'One goes from left to right, the other upwards.'),
+    tag.length && ['back', 'group', 'Put shapes back together', esc(tag.map(nameOf).join(', '))], ['tidy', 'layout-grid', 'Put everything in order again', 'Forgets where you placed things on this canvas.']]); if (!c) return;
+  const set = change => save([{ ...World.record(), ...change }]).then(() => MapView.showAll());
+  if (c === 'tags' || c === 'free') return set({ mode: c });
+  if (c === 'back') return set({ loose: [], mode: 'tags', at: Object.fromEntries(Object.entries(w.at || {}).map(([k, v]) => [k, v.solo ? { ...v, solo: undefined } : v])) });
+  if (c === 'tidy') { await set({ at: {} }); return toast('Everything is in order', { undo: true }); }
+  if (c === 'by') {
+    const r = await pickFrom('Group by', columnsOf('photo').filter(canGroup).map(p => ({ id: p.id, name: p.name, icon: ic(iconOf(p), 18) })), byOf(m) ? [byOf(m).id] : [], { one: true, create: true, hint: 'Type a new name to make a new property.', ok: 'Group' }); if (!r) return;
+    let id = r.ids[0]; if (r.made[0]) id = await propWindow(null, 'photo', { name: r.made[0], type: 'choice' }); if (!id) return; const p = columnOf('photo', id); let step = 'year';
+    if (p.type === 'date') { step = await choose(p.name, [['year', 'calendar', 'One shape for each year'], ['month', 'calendar', 'One shape for each month']]); if (!step) return; } return set({ mode: 'by:' + id, step });
+  }
+  const cols = columnsOf('photo').filter(canScale), opt = now => `<option value="">Nothing</option>${cols.map(p => `<option value="${p.id}" ${p.id === now ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}`;
+  const f = await ask('Spread over two properties', `<label class="f">From left to right<select name="x">${opt(w.ax || '$date')}</select></label><label class="f">Upwards<select name="y">${opt(w.ay || cols.find(p => p.id !== '$date' && !p.built)?.id)}</select></label><p class="hint">Numbers, ratings, dates, choices and formulas can be used. Pictures without a value are left out.</p>`, 'Show'); if (f && (f.get('x') || f.get('y'))) return set({ mode: 'axes', ax: f.get('x') || null, ay: f.get('y') || null });
+}
 
 // ---- the page of one object ----------------------------------------------
-const TYPES = { text: ['Text', 'type'], number: ['Number', 'hash'], date: ['Date', 'calendar'], choice: ['Choice', 'list'], check: ['Yes or no', 'square-check'], rating: ['Rating', 'star'], link: ['Link', 'link'] };
 let panelFor = null, panelStale = false;
 // pinned: you opened the panel with its button. It then stays, and follows what you pick up.
 const wide = () => innerWidth > 820;
@@ -278,130 +356,123 @@ let pinned = wide() && setting.get('panel', false);
 function pin(on) { pinned = on; if (wide()) setting.set('panel', on); }
 function togglePanel() {
   if (!$('#panel').hidden) { pin(false); return go(view, null, folder); }
-  const id = MapView.focus && get(MapView.focus) ? MapView.focus : null; if (!wide()) MapView.setMode('explore');
+  const id = MapView.focus && plainOf(MapView.focus) ? MapView.focus : null; if (!wide()) MapView.setMode('explore');
   if (wide() || !id) pin(true); id ? go('map', id) : showList();
 }
 function showList() { pin(true); openId = null; MapView.setMode('explore'); history.replaceState(null, '', mapHash()); panelFor = null; drawPanel(); }
 function followPick() { // show the page of what is picked up, without adding a step to the Back button
   if (!pinned || view !== 'map' || !wide() || MapView.mode === 'explore') return;
-  const id = MapView.focus && get(MapView.focus) ? MapView.focus : null; if (id === openId) return;
+  const id = MapView.focus && plainOf(MapView.focus) ? MapView.focus : null; if (id === openId) return;
   openId = id; history.replaceState(null, '', mapHash(id)); panelFor = null; drawPanel();
 }
-// nothing picked up: everything that is on the map, and the grounds you registered
+// nothing picked up: everything that is on this canvas, and the grounds you registered
 function drawOverview(el) {
-  const top = panelFor === 'all' ? el.scrollTop : 0, n = countPics(), loose = live('photo').filter(o => isPlaced(o) && !get(o.parent)), row = (id, pic, name, small, d = 0) => `<button type="button" data-see="${id}" style="--d:${d}">${pic}<span>${esc(name)}</span><small>${small || ''}</small></button>`;
-  if (TagMap.on) {
-    const bare = live('photo').filter(o => !(o.tags || []).length).length, lands = [...TagMap.lands()].sort((a, b) => a.name.localeCompare(b.name)), sets = tagSets();
-    el.innerHTML = `<div class="phead"><b class="ptitle">Tags</b><button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button></div>
-    <div class="pbody"><div class="sec">${lands.length || sets.length ? `<div class="side flat">${sets.map(k => row(k.id, swatch(k), nameOf(k), TagMap.pics(k.id).length) + lands.filter(o => (k.has || []).includes(o.tag)).map(o => row(o.id, swatch(o), o.name, TagMap.pics(o.id).length, 1)).join('')).join('')}${lands.filter(o => !o.parent).map(o => row(o.id, swatch(o), o.name, TagMap.pics(o.id).length)).join('')}</div>` : '<p class="hint">No tags yet. Add a tag to a picture and its island appears here.</p>'}</div>
-      ${bare ? `<div class="acts"><button type="button" class="btn sm" data-folder="untagged">${ic('tag', 17)}${plural(bare, 'picture')} without a tag</button></div>` : ''}
-      <div class="acts"><button type="button" class="btn sm" data-do="paint">${ic('palette', 17)}Background colour</button>${lands.length > 1 ? `<button type="button" class="btn sm" data-do="tidytags">${ic('layout-grid', 17)}Arrange the islands again</button>` : ''}</div></div>`;
-    el.hidden = false; el.scrollTop = top; panelFor = 'all'; return;
-  }
-  const places = placeTree();
-  el.innerHTML = `<div class="phead"><b class="ptitle">On the map</b><button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button></div>
-  <div class="pbody"><div class="sec"><h3>Places</h3>${places.length ? `<div class="side flat">${places.map(([p, d]) => row(p.id, swatch(p), nameOf(p), n.get(p.id), d)).join('')}</div>` : '<p class="hint">No places yet. Press “New place” to make one.</p>'}</div>
-    ${loose.length ? `<div class="sec"><h3>Pictures not on a place</h3><div class="side flat">${loose.slice(0, 40).map(o => row(o.id, thumb(o), nameOf(o))).join('')}</div></div>` : ''}
-    <div class="sec"><h3>My grounds</h3>${grounds().length ? `<div class="side flat">${grounds().map(g => `<button type="button" data-ground-edit="${g.id}">${swatch(g)}<span>${esc(g.name)}</span><small>${users(g).length || ''}</small></button>`).join('')}</div>` : '<p class="hint">Open a place, choose its colour, and press Register to keep that ground for later.</p>'}</div>
-    <div class="acts"><button type="button" class="btn sm" data-do="paint">${ic('palette', 17)}Background colour</button></div></div>`;
+  const top = panelFor === 'all' ? el.scrollTop : 0, root = World.id === ROOT, lands = [...liveOn('place')].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), doors = root ? catTree() : lands.filter(o => o.portal).map(o => [plainOf(o.id), 0]), groups = lands.filter(o => o.group), alone = liveOn('photo').filter(o => !o.parent);
+  const row = (id, pic, name, small, d = 0) => `<button type="button" data-see="${id}" style="--d:${d}">${pic}<span>${esc(name)}</span><small>${small || ''}</small></button>`, sec = (t, l) => l.length ? `<div class="sec"><h3>${t}</h3><div class="side flat">${l.join('')}</div></div>` : '';
+  el.innerHTML = `<div class="phead"><b class="ptitle">${esc(World.nameOf(World.id))}</b><button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button></div>
+  <div class="pbody">${SYSTEM.has(World.id) ? '' : `<div class="acts"><button type="button" class="btn sm" data-do="about">${ic('pencil-line', 17)}Page of this category</button></div>`}
+    ${sec(root ? 'Categories' : 'Categories in it', doors.map(([c, d]) => row(c.id, face(c), nameOf(c), World.picsIn(c.id).length, d)))}${sec(World.mode === 'tags' ? 'Tags' : 'Groups', groups.map(o => row(o.id, swatch(o), o.name, o.count)))}${sec('Pictures standing alone', alone.slice(0, 40).map(o => row(o.ref, thumb(o), nameOf(o))))}
+    ${doors.length + groups.length + alone.length ? '' : '<p class="hint">Nothing here yet.</p>'}
+    <div class="sec"><h3>My grounds</h3>${grounds().length ? `<div class="side flat">${grounds().map(g => `<button type="button" data-ground-edit="${g.id}">${swatch(g)}<span>${esc(g.name)}</span><small>${users(g).length || ''}</small></button>`).join('')}</div>` : '<p class="hint">Open a tag or a category, choose its colour, and press Register to keep that ground for later.</p>'}</div>
+    <div class="acts"><button type="button" class="btn sm" data-do="paint">${ic('palette', 17)}Background</button><button type="button" class="btn sm" data-do="newcat">${ic('plus', 17)}New category</button><button type="button" class="btn sm" data-do="newtag">${ic('tag', 17)}New tag</button></div></div>`;
   el.hidden = false; hydrate(el); el.scrollTop = top; panelFor = 'all';
 }
 
 // ---- grounds you registered: a colour, its opacity and its border, under a name ----------
 const grounds = () => live('ground').sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-const lookOf = o => ({ color: colourOf(o), op: opacityOf(o), edge: !!hasEdge(o) });
+const lookOf = o => ({ color: hueOf(o), op: opacityOf(o), edge: !!hasEdge(o) });
 const sameLook = (a, b) => { const x = lookOf(a), y = lookOf(b); return x.color.toLowerCase() === y.color.toLowerCase() && Math.abs(x.op - y.op) < .005 && x.edge === y.edge; };
-const users = g => [...live('place'), ...TagMap.lands(), ...TagMap.sets()].filter(p => p.gid === g.id && sameLook(p, g)); // places that wear this ground now
+const users = g => [...World.cats(), ...live('tagland'), ...live('valland')].filter(p => p.gid === g.id && sameLook(p, g)); // what wears this ground now
 async function registerGround(look, ids = []) {
-  const f = await ask('Register this ground', `<div class="gshow">${swatch(look)}</div><label class="f">Name<input type="text" name="name" required maxlength="40" placeholder="Fresh snow" autocomplete="off"></label><p class="hint">You can then put it on any place with one tap.</p>`, 'Register');
+  const f = await ask('Register this ground', `<div class="gshow">${swatch(look)}</div><label class="f">Name<input type="text" name="name" required maxlength="40" placeholder="Fresh snow" autocomplete="off"></label><p class="hint">You can then put it on any shape with one tap.</p>`, 'Register');
   const name = f?.get('name').trim(); if (!name) return;
   const old = grounds().find(g => fold(g.name) === fold(name)), g = { ...(old || { id: newId('G', S.objs), t: 'ground', added: Date.now() }), name, ...lookOf(look) };
-  if (old && !await ask(`Replace ${esc(old.name)}?`, `<p>You already have a ground with that name. Places that use it will change too.</p>`, 'Replace')) return;
+  if (old && !await ask(`Replace ${esc(old.name)}?`, `<p>You already have a ground with that name. Shapes that use it will change too.</p>`, 'Replace')) return;
   const wear = new Set([...ids, ...(old ? users(old).map(p => p.id) : [])]);
-  await save([g, ...[...wear].map(get).filter(Boolean).map(p => ({ ...p, ...lookOf(g), gid: g.id }))]); toast(`${name} registered`, { undo: true });
+  await save([g, ...[...wear].map(plainOf).filter(Boolean).map(p => ({ ...p, ...lookOf(g), gid: g.id }))]); toast(`${name} registered`, { undo: true });
 }
-const wearGround = (gid, ids) => { const g = get(gid); return g && save(ids.map(get).filter(Boolean).map(p => ({ ...p, ...lookOf(g), gid }))); };
-// changing a registered ground changes every place that wears it
+const wearGround = (gid, ids) => { const g = get(gid); return g && save(ids.map(plainOf).filter(Boolean).map(p => ({ ...p, ...lookOf(g), gid }))); };
+// changing a registered ground changes everything that wears it
 const changeGround = (g, look) => save([{ ...g, ...look }, ...users(g).map(p => ({ ...p, ...look }))]);
 async function editGround(id) {
   const g = get(id), n = users(g).length;
-  const f = await ask('Change this ground', `<label class="f">Name<input type="text" name="name" required maxlength="40" value="${esc(g.name)}" autocomplete="off"></label><p class="hint">${n ? `On ${plural(n, 'place')} now. A new colour changes ${n === 1 ? 'it' : 'them'} too.` : 'No place uses it now.'}</p>
+  const f = await ask('Change this ground', `<label class="f">Name<input type="text" name="name" required maxlength="40" value="${esc(g.name)}" autocomplete="off"></label><p class="hint">${n ? `On ${plural(n, 'shape')} now. A new colour changes ${n === 1 ? 'it' : 'them'} too.` : 'Nothing uses it now.'}</p>
     <div class="acts"><button class="btn sm" value="colour" formnovalidate>${ic('palette', 17)}Change its colour</button><button class="btn sm warn" value="del" formnovalidate>${ic('trash-2', 17)}Delete</button></div>`);
   if (!f) return;
-  if (f.choice === 'del') { await removeObjects([id]); return toast(`${g.name} put in the trash. Places keep their colour`, { undo: true }); }
+  if (f.choice === 'del') { await removeObjects([id]); return toast(`${g.name} put in the trash. Shapes keep their colour`, { undo: true }); }
   const name = f.get('name').trim(); if (name && name !== g.name) await patch(id, { name });
   if (f.choice === 'colour') { if (!wide()) { pin(false); go('map'); } openPaint(id); drawDeck(); }
 }
 const groundButtons = now => grounds().map(g => `<button type="button" data-ground="${g.id}" aria-pressed="${!!now && sameLook(now, g) && (!now.gid || now.gid === g.id || !get(now.gid))}">${swatch(g)}<span>${esc(g.name)}</span></button>`).join('');
 
 const safeLink = v => /^https?:\/\//i.test(v || '') ? v : v && /^[\w-]+(\.[\w-]+)+/.test(v) ? 'https://' + v : null;
+const chipOf = (q, x = '') => `<span class="chip"><button type="button" class="ct" data-go="${q.id}">${esc(nameOf(q))}</button>${x}</span>`;
 
-function propRow(p, v) {
-  const id = `f-${p.id}`; let h;
+function propRow(o, p) {
+  const v = valueOf(o, p), label = esc(p.name), own = !p.ro; let h;
+  const relation = l => `<div class="chips">${l.slice(0, 24).map(plainOf).filter(Boolean).map(q => chipOf(q, own ? `<button type="button" data-unrel="${p.id}|${q.id}" aria-label="Remove ${esc(nameOf(q))}">${ic('x', 15)}</button>` : '')).join('')}${l.length > 24 ? `<span class="hint">and ${l.length - 24} more</span>` : ''}</div>`;
   switch (p.type) {
-    case 'check': h = `<input type="checkbox" data-prop="${p.id}" ${v ? 'checked' : ''} aria-label="${esc(p.name)}">`; break;
+    case 'check': h = `<input type="checkbox" data-prop="${p.id}" ${v ? 'checked' : ''} aria-label="${label}">`; break;
     case 'rating': h = `<div class="stars">${[1, 2, 3, 4, 5].map(n => `<button type="button" class="${n <= (v || 0) ? 'on' : ''}" data-star="${p.id}" data-n="${n}" aria-label="${n} of 5">${ic('star', 22)}</button>`).join('')}</div>`; break;
-    case 'choice': h = `<select data-prop="${p.id}" aria-label="${esc(p.name)}"><option value=""></option>${[...new Set([...(p.options || []), ...(v ? [v] : [])])].map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}<option value="+new">Add a choice…</option></select>`; break;
-    case 'link': { const u = safeLink(v); h = `<input type="url" data-prop="${p.id}" value="${esc(v || '')}" placeholder="https://" aria-label="${esc(p.name)}" style="flex:1">${u ? `<a class="ib" href="${esc(u)}" target="_blank" rel="noopener noreferrer" aria-label="Open link">${ic('link')}</a>` : ''}`; break; }
-    default: h = `<input type="${p.type === 'number' ? 'number' : p.type === 'date' ? 'date' : 'text'}" ${p.type === 'number' ? 'step="any"' : ''} data-prop="${p.id}" value="${esc(v ?? '')}" aria-label="${esc(p.name)}">`;
+    case 'choice': case 'multi': h = `<button type="button" class="ev" data-ev="${p.id}" aria-label="Change ${label}">${cell(o, p) || '<span class="hint">Choose</span>'}</button>`; break;
+    case 'relation': h = `${relation(v || [])}${own ? `<button type="button" class="ib" data-ev="${p.id}" aria-label="Choose ${label}" title="Choose">${ic('plus', 18)}</button>` : v.length ? '' : '<span class="stat hint">Nothing yet</span>'}`; break;
+    case 'rollup': case 'formula': h = `<div class="stat">${cell(o, p) || '<span class="hint">Empty</span>'}</div>`; break;
+    case 'link': { const u = safeLink(v); h = `<input type="url" data-prop="${p.id}" value="${esc(v || '')}" placeholder="https://" aria-label="${label}" style="flex:1">${u ? `<a class="ib" href="${esc(u)}" target="_blank" rel="noopener noreferrer" aria-label="Open link">${ic('link')}</a>` : ''}`; break; }
+    default: h = `<input type="${p.type === 'number' ? 'number' : p.type === 'date' ? 'date' : 'text'}" ${p.type === 'number' ? 'step="any"' : ''} data-prop="${p.id}" value="${esc(v ?? '')}" aria-label="${label}" ${p.unit ? 'style="flex:1"' : ''}>${p.unit ? `<span class="hint">${esc(p.unit)}</span>` : ''}`;
   }
-  return `<div class="pr"><button type="button" class="k" data-editprop="${p.id}" title="Rename or delete this property">${ic((TYPES[p.type] || TYPES.text)[1], 17)}<span>${esc(p.name)}</span></button><div class="v">${h}</div></div>`;
+  return `<div class="pr"><button type="button" class="k" data-editprop="${p.from || p.id}" title="Change or delete this property">${ic(iconOf(p), 17)}<span>${label}</span></button><div class="v">${h}</div></div>`;
 }
 const fixed = (icon, name, html) => `<div class="pr"><div class="k">${ic(icon, 17)}<span>${name}</span></div><div class="v">${html}</div></div>`;
+const small = (act, icon, name, more = '') => `<button type="button" class="btn sm ${more}" data-do="${act}">${ic(icon, 17)}${name}</button>`;
 
 function drawPanel() {
-  const el = $('#panel'), o = openId && get(openId);
+  const el = $('#panel'), o = openId && plainOf(openId);
   $('#pin').setAttribute('aria-pressed', !!(o || pinned));
   if (!o) { if (pinned && view === 'map') return drawOverview(el); el.hidden = true; panelFor = null; return; }
   // never redraw a field somebody is typing in
   if (panelFor === o.id && el.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea')) { panelStale = true; return; }
   panelStale = false;
-  const top = panelFor === o.id ? el.scrollTop : 0, photo = o.t === 'photo', tag = isTagThing(o.id), set = !!o.set, ups = chain(S.objs, o), here = TagMap.on ? tag || TagMap.of(o.id).length : !tag && isPlaced(o);
-  const defs = (tag ? [] : propsOf(o.t)).map(p => propRow(p, (o.props || {})[p.id])).join('');
-  const crumbs = ups.length ? ups.map(p => `<button type="button" data-go="${p.id}">${esc(nameOf(p))}</button>`).join('<span aria-hidden="true">›</span>') : photo ? (isPlaced(o) ? 'On the map, not on a place' : 'In the inbox, not on the map yet') : '';
-  const inside = tag ? TagMap.pics(o.id) : photo ? live('photo').filter(q => q.id !== o.id && o.parent && q.parent === o.parent) : live('photo').filter(q => chain(S.objs, q).some(p => p.id === o.id));
-  const skip = photo ? new Set() : new Set([o.id, ...descendants(S.objs, o.id).map(k => k.id)]);
+  const top = panelFor === o.id ? el.scrollTop : 0, photo = o.t === 'photo', cat = o.t === 'cat', tag = o.t === 'tagland', val = !!o.val, entry = o.t === 'entry', sys = SYSTEM.has(o.id), kind = photo ? 'photo' : cat ? 'cat' : tag ? 'tagland' : entry ? o.db : null;
+  const seenAs = photo && view === 'map' ? World.of(o.id) : [], lone = seenAs.find(v => !v.parent), W = World.id, inWorld = view === 'map' && W !== ROOT, cover = cat && coverOf(o);
+  const defs = kind && !sys ? columnsOf(kind).filter(p => !p.built).map(p => propRow(o, p)).join('') : '', pics = cat ? World.picsIn(o.id) : tag ? World.tag(o.tag)?.pics || [] : val ? o.val.pics : [];
+  const up = cat ? World.path(o.id).slice(0, -1) : tag && o.cat ? World.path(o.cat) : [], crumbs = photo ? World.catsOf(o).map(c => `<button type="button" data-world="${c.id}">${esc(c.name)}</button>`).join('<span aria-hidden="true">,</span>') || 'Not in a category' : cat || tag ? up.map(p => `<button type="button" data-world="${p.id}">${esc(p.name)}</button>`).join('<span aria-hidden="true">›</span>') || (cat ? 'Main category' : 'Not in a category') : entry ? `<button type="button" data-db="${o.db}">${esc(dbName(o.db))}</button>` : esc(columnOf('photo', o.by)?.name || '');
+  const tags = cat && !sys ? World.tags().filter(t => t.cat === o.id).map(t => World.tagObj(t.id)) : [];
   el.innerHTML = `
   <div class="phead">
     <button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button>
     ${view === 'map' ? `<button type="button" class="ib" data-do="overview" aria-label="Show the list" title="Show the list">${ic('list')}</button>` : ''}
     <button type="button" class="oid" data-copy="${o.id}" title="Copy this ID">${o.id} ${ic('copy', 15)}</button>
-    ${here ? `<button type="button" class="btn sm" data-do="locate">${ic('map-pin', 17)}Show on map</button>` : ''}
-    <button type="button" class="ib" data-do="delete" aria-label="Delete">${ic('trash-2')}</button>
+    ${cat ? (view === 'map' && W === o.id ? '' : small('goin', 'log-in', 'Enter', 'pri')) : entry || val ? '' : small('locate', 'map-pin', 'Show')}
+    ${sys || val ? '' : `<button type="button" class="ib" data-do="delete" aria-label="Delete">${ic('trash-2')}</button>`}
   </div>
   <div class="pbody">
     ${photo ? `<button type="button" class="big" data-do="light" aria-label="Full size"><img alt="" id="bigimg" referrerpolicy="no-referrer" ${S.have.has(o.id) || linkOf(o) ? '' : 'hidden'}>${S.have.has(o.id) || linkOf(o) ? '' : '<div class="wait">This picture is still on its way from your other device.</div>'}</button>`
-      : `<button type="button" class="ground" data-do="colourit" style="--k:${colourOf(o)}" aria-label="Change the colour"><span>${ic('palette', 17)}Change the colour</span></button>`}
-    <div><textarea class="title" data-f="name" rows="1" aria-label="Name" placeholder="${photo ? 'Name' : set ? 'Name of the set' : tag ? 'Name of the tag' : 'Name this place'}">${esc(o.name)}</textarea><nav class="crumbs" aria-label="Where it is">${crumbs}</nav></div>
-    ${photo ? '' : `<div class="sec"><h3>My grounds</h3><div class="kinds">${groundButtons(o)}<button type="button" data-do="register">${ic('bookmark-plus', 22)}<span>Register this ground</span></button></div>${get(o.gid) && !sameLook(o, get(o.gid)) ? `<button type="button" class="btn sm" style="margin-top:8px" data-do="regupdate">${ic('refresh-cw', 17)}Save these changes to ${esc(get(o.gid).name)}</button>` : ''}</div>`}
+      : entry ? '' : cover ? `<button type="button" class="big cover" data-do="cover" aria-label="Change the cover">${thumb(cover)}<span>${ic('image', 17)}Change the cover</span></button>` : `<button type="button" class="ground" data-do="colourit" style="--k:${hueOf(o)}" aria-label="Change the colour"><span>${ic('palette', 17)}Change the colour</span></button>`}
+    <div>${sys || val ? `<h2 class="ptitle" style="padding:4px 0">${esc(o.name || World.nameOf(o.id))}</h2>` : `<textarea class="title" data-f="name" rows="1" aria-label="Name" placeholder="Name">${esc(tag ? o.name : o.name)}</textarea>`}<nav class="crumbs" aria-label="Where it is">${crumbs}</nav></div>
+    ${photo || entry ? '' : `<div class="sec"><h3>My grounds</h3><div class="kinds">${groundButtons(o)}<button type="button" data-do="register">${ic('bookmark-plus', 22)}<span>Register this ground</span></button></div>${get(o.gid) && !sameLook(o, get(o.gid)) ? `<button type="button" class="btn sm" style="margin-top:8px" data-do="regupdate">${ic('refresh-cw', 17)}Save these changes to ${esc(get(o.gid).name)}</button>` : ''}</div>`}
     <div class="props">
-      ${tag ? '' : fixed('map-pin', photo ? 'Place' : 'Inside', `<select data-f="parent" aria-label="Place">${placeOptions(o.parent, skip, photo ? `<option value="" ${!o.parent ? 'selected' : ''}>${isPlaced(o) ? 'Not on a place' : 'Inbox'}</option>${isPlaced(o) ? '<option value="inbox">Inbox (take off the map)</option>' : ''}` : '<option value="">Nothing, it stands alone</option>')}</select>`)}
-      ${photo ? fixed('tag', 'Tags', `<div class="chips">${(o.tags || []).map((t, i) => `<span class="chip"><button type="button" class="ct" data-gotag="${tagId(tagKey(t))}" title="See it on the tag map">${esc(t)}</button><button type="button" data-untag="${i}" aria-label="Remove ${esc(t)}">${ic('x', 15)}</button></span>`).join('')}</div><button type="button" class="btn sm" data-do="picktags">${ic('tag', 17)}Choose tags</button>`) : ''}
-      ${set ? fixed('tag', 'Its tags', `<div class="chips">${TagMap.all().filter(l => l.parent === o.id).map(l => `<span class="chip"><button type="button" class="ct" data-go="${homeOf(l.id)}">${esc(l.name)}</button><button type="button" data-outof="${o.id}|${esc(l.tag)}" aria-label="Take ${esc(l.name)} out">${ic('x', 15)}</button></span>`).join('')}</div><button type="button" class="btn sm" data-do="setedit">${ic('tag', 17)}Choose tags</button>`)
-        : tag ? fixed('boxes', 'In the sets', `<div class="chips">${tagSets().map(k => `<button type="button" class="tagb" data-inset="${k.id}" aria-pressed="${(k.has || []).includes(o.tag)}">${esc(nameOf(k))}</button>`).join('')}</div><button type="button" class="btn sm" data-do="newset">${ic('plus', 17)}New set</button>`) : ''}
-      ${photo ? fixed('calendar', 'Date', `<input type="date" data-f="date" value="${esc(o.date || '')}" aria-label="Date">`) : ''}
+      ${photo ? fixed('tag', 'Tags', `<div class="chips">${(o.tags || []).map((t, i) => `<span class="chip"><button type="button" class="ct" data-gotag="${tagId(tagKey(t))}" title="Show this tag">${esc(World.labelOf(t))}</button><button type="button" data-untag="${i}" aria-label="Remove ${esc(tagName(t))}">${ic('x', 15)}</button></span>`).join('')}</div>${small('picktags', 'tag', 'Choose tags')}`) + fixed('folder', 'Categories', `<div class="chips">${World.catsOf(o).map(c => (o.cats || []).includes(c.id) ? chipOf(c, `<button type="button" data-uncat="${c.id}" aria-label="Take out of ${esc(c.name)}">${ic('x', 15)}</button>`) : chipOf(c)).join('')}</div>${small('pickcats', 'folder', 'Choose')}`) + fixed('calendar', 'Date', `<input type="date" data-f="date" value="${esc(o.date || '')}" aria-label="Date">`) : ''}
+      ${tag ? fixed('folder', 'Category', `${o.cat ? `<div class="chips">${chipOf(plainOf(o.cat))}</div>` : ''}${small('tagcat', 'folder', o.cat ? 'Change' : 'Choose a category')}`) : ''}
+      ${cat && !sys ? fixed('folder', 'Inside', `${o.parent && plainOf(o.parent) ? `<div class="chips">${chipOf(plainOf(o.parent))}</div>` : ''}${small('parent', 'folder', o.parent ? 'Change' : 'Put it in a category')}`) + fixed('tag', 'Its tags', `<div class="chips">${tags.map(t => chipOf(t, `<button type="button" data-uncatag="${t.id}" aria-label="Take ${esc(nameOf(t))} out">${ic('x', 15)}</button>`)).join('')}</div>${small('cattags', 'tag', 'Choose tags')}`) + fixed('boxes', 'Categories in it', `<div class="chips">${World.kidsOf(o.id).map(k => chipOf(k)).join('')}</div>${small('newsub', 'plus', 'New')}`) : ''}
+      ${cat ? fixed('image', 'Cover', `${o.cover === 'none' ? '<span class="stat">Only its colour</span>' : ''}${small('cover', 'image', 'Choose')}${cover ? small('colourit', 'palette', 'Colour') : ''}`) : ''}
       ${defs}
-      ${tag ? '' : `<div><button type="button" class="btn sm" data-do="newprop">${ic('plus', 17)}Add a property</button></div>`}
+      ${kind && !sys ? `<div>${small('newprop', 'plus', 'Add a property')}</div>` : ''}
     </div>
-    <div class="sec"><h3>Note</h3><textarea data-f="note" aria-label="Note">${esc(o.note || '')}</textarea></div>
-    ${photo ? `<div class="sec"><h3>Look on the map</h3>
+    ${val || sys ? '' : `<div class="sec"><h3>Note</h3><textarea data-f="note" aria-label="Note">${esc(o.note || '')}</textarea></div>`}
+    ${photo ? `<div class="sec"><h3>Look on the canvas</h3>
       <div class="shapes">${shapeButtons(o.shape || 'round')}</div>
       <div class="checks">
         <label><input type="checkbox" data-c="edge" ${o.edge ? 'checked' : ''}>White edge around the picture</label>
-        <label><input type="checkbox" data-c="lock" ${o.lock ? 'checked' : ''}>Lock it, so it cannot be moved by accident</label>
         <label><input type="checkbox" data-c="crop" ${o.fit === 'crop' ? 'checked' : ''}>When stretched, crop instead of distorting</label>
-        <label><input type="checkbox" data-c="back" ${o.back ? 'checked' : ''}>Use as background, under the places</label>
+        ${lone && World.mode !== 'axes' ? `<label><input type="checkbox" data-c="back" ${lone.back ? 'checked' : ''}>Under everything else on this canvas</label>` : ''}
       </div>
-      ${here ? `<div class="acts" style="margin-top:6px"><button type="button" class="btn sm" data-do="arrangeit">${ic('move', 17)}Move, turn, stretch</button>${TagMap.on ? '' : '<button type="button" class="btn sm" data-do="straight">Straighten and reset proportions</button>'}</div>` : ''}</div>`
-      : `<div class="acts"><button type="button" class="btn sm pri" data-do="shapeit">${ic('blend', 17)}Edit the shape</button><button type="button" class="btn sm" data-do="arrangeit">${ic('move', 17)}Move, turn, stretch</button><button type="button" class="btn sm" data-do="add">${ic('image-plus', 17)}${set ? 'Add pictures' : 'Add pictures here'}</button></div>
+      ${inWorld ? `<div class="acts" style="margin-top:6px">${seenAs.length && World.mode !== 'axes' ? small('arrangeit', 'move', 'Move, turn, stretch') : ''}${small('asback', 'image', World.record().bg?.pic === o.id ? 'Remove it as background' : 'Use as background here')}${realCat(W) ? small('ascover', 'door-open', `Cover of ${esc(World.nameOf(W))}`) : ''}</div>` : ''}</div>`
+      : entry ? '' : `<div class="acts">${small('shapeit', 'blend', 'Edit the shape', 'pri')}${small('arrangeit', 'move', 'Move, turn, stretch')}${val || sys ? '' : small('add', 'image-plus', 'Add pictures')}</div>
       <div class="checks"><label><input type="checkbox" data-c="edge" ${hasEdge(o) ? 'checked' : ''}>Border around it</label>
-        <label><input type="checkbox" data-c="nn" ${o.nn ? '' : 'checked'}>Show its name on the map</label>
-        ${ups.length ? `<label><input type="checkbox" data-c="free" ${o.free ? 'checked' : ''}>May stick out of ${esc(nameOf(ups[ups.length - 1]))}</label>` : ''}
-        <label><input type="checkbox" data-c="lock" ${o.lock ? 'checked' : ''}>Lock it, so it cannot be changed by accident</label></div>
-      <div class="acts"><button type="button" class="btn sm warn" data-do="delete">${ic('trash-2', 17)}Delete this ${set ? 'set' : tag ? 'tag' : 'place'}</button></div>`}
-    ${inside.length ? `<div class="sec"><h3>${photo ? 'Also on ' + esc(nameOf(get(o.parent))) : plural(inside.length, 'picture') + ' here'}</h3><div class="minis">${inside.slice(0, 12).map(q => `<button type="button" data-go="${q.id}" aria-label="${esc(nameOf(q))}">${thumb(q)}</button>`).join('')}</div>
-      <button type="button" class="btn sm" style="margin-top:8px" ${tag && !set ? `data-tagfolder="${esc(o.tag)}"` : `data-folder="${photo ? o.parent : o.id}"`}>${ic('folder', 17)}Open as a folder</button></div>` : ''}
-    <p class="hint" ${tag ? 'hidden' : ''}>Added ${new Date(o.added > 1 ? o.added : Date.now()).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}${photo && o.iw ? `. ${o.iw} × ${o.ih} px${o.bytes ? ', ' + size(o.bytes) : ''}` : ''}${photo && /^https?:/i.test(o.link || o.src || '') ? `. ${o.link && !S.have.has(o.id) ? 'Shown from' : 'From'} <a href="${esc(o.link || o.src)}" target="_blank" rel="noopener noreferrer">${esc(siteOf(o.link || o.src))}</a>` : ''}</p>
+        <label><input type="checkbox" data-c="nn" ${o.nn ? '' : 'checked'}>Show its name</label></div>`}
+    ${pics.length ? `<div class="sec"><h3>${plural(pics.length, 'picture')}</h3><div class="minis">${pics.slice(-12).reverse().map(q => `<button type="button" data-go="${q.id}" aria-label="${esc(nameOf(q))}">${thumb(q)}</button>`).join('')}</div>
+      ${val ? '' : `<button type="button" class="btn sm" style="margin-top:8px" ${tag ? `data-tagfolder="${esc(o.tag)}"` : `data-folder="${o.id === NONE ? 'bare' : o.id}"`}>${ic('folder', 17)}Open in the library</button>`}</div>` : ''}
+    <p class="hint" ${tag || val || sys ? 'hidden' : ''}>Added ${new Date(o.added > 1 ? o.added : Date.now()).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}${photo && o.iw ? `. ${o.iw} × ${o.ih} px${o.bytes ? ', ' + size(o.bytes) : ''}` : ''}${photo && /^https?:/i.test(o.link || o.src || '') ? `. ${o.link && !S.have.has(o.id) ? 'Shown from' : 'From'} <a href="${esc(o.link || o.src)}" target="_blank" rel="noopener noreferrer">${esc(siteOf(o.link || o.src))}</a>` : ''}</p>
   </div>`;
   el.hidden = false; hydrate(el); drawShapeIcons(el); fitTitle();
   if (photo && (S.have.has(o.id) || linkOf(o))) showBig(o.id);
@@ -429,163 +500,59 @@ panel.addEventListener('keydown', e => {
   if (e.target.matches('.title')) { e.preventDefault(); e.target.blur(); }
 });
 panel.addEventListener('change', async e => {
-  const o = get(openId), t = e.target; if (!o) return;
-  if (t.dataset.f === 'parent') return setParent(o, t.value);
-  if (o.tag && t.dataset.f === 'name') return renameTag(o, t.value);
-  if (t.dataset.f) { const v = t.dataset.f === 'name' ? t.value.replace(/\s+/g, ' ').trim() : t.value; if (v !== (o[t.dataset.f] || '')) await patch(o.id, { [t.dataset.f]: v }); return; }
-  if (t.dataset.c) return patch(o.id, t.dataset.c === 'nn' ? { nn: !t.checked } : t.dataset.c === 'crop' ? { fit: t.checked ? 'crop' : 'stretch' } : { [t.dataset.c]: t.checked });
-  if (t.dataset.prop) {
-    const p = get(t.dataset.prop); let v = p.type === 'check' ? t.checked : p.type === 'number' ? (t.value === '' ? '' : +t.value) : t.value.trim();
-    if (v === '+new') {
-      const f = await ask('Add a choice', `<label class="f">${esc(p.name)}<input type="text" name="v" required autocomplete="off"></label>`, 'Add'); v = f?.get('v').trim();
-      if (!v) return drawPanel();
-      if (!(p.options || []).includes(v)) await patch(p.id, { options: [...(p.options || []), v] }, { undo: false });
-    }
-    await setProp([o.id], p.id, v);
-  }
+  const o = plainOf(openId), t = e.target, d = t.dataset; if (!o) return;
+  if (d.f === 'name' && o.t === 'tagland') return renameTag(o, t.value);
+  if (d.f) { const v = d.f === 'name' ? t.value.replace(/\s+/g, ' ').trim() : t.value; if (d.f === 'name' && !v) { panelFor = null; return drawPanel(); } if (v !== (o[d.f] || '')) await patch(o.id, { [d.f]: v }); return; }
+  if (d.c === 'back') { const v = World.of(o.id).find(v => !v.parent); return v && save([{ ...v, back: t.checked }]); }
+  if (d.c) return patch(o.id, d.c === 'nn' ? { nn: !t.checked } : d.c === 'crop' ? { fit: t.checked ? 'crop' : 'stretch' } : { [d.c]: t.checked });
+  if (d.prop) { const p = plainOf(d.prop); return saveProps([o.id], p.id, p.type === 'check' ? t.checked : p.type === 'number' ? (t.value === '' ? '' : +t.value) : t.value.trim()); }
 });
-const setProp = (ids, pid, v) => save(ids.map(get).filter(Boolean).map(o => { const props = { ...(o.props || {}) }; if (v === '' || v == null || v === false) delete props[pid]; else props[pid] = v; return { ...o, props }; }));
 
-async function setParent(o, v) {
-  if (o.t === 'photo') {
-    if (v === 'inbox') await moveTo([o.id], null);
-    else if (v) { await moveTo([o.id], v); toast(`Now on ${nameOf(get(v))}`, { undo: true }); }
-    return;
+// ---- deleting -------------------------------------------------------------------
+const cutTag = (o, key) => ({ ...o, tags: (o.tags || []).filter(t => tagKey(t) !== key) }); // its spot is remembered, in case the tag comes back
+async function deleteThings(ids) {
+  ids = [...new Set(ids)]; const seen = ids.filter(isSeen).map(get).filter(Boolean), tags = ids.filter(isTag).map(World.tagObj).filter(Boolean), cats = ids.filter(realCat).map(plainOf), rest = ids.filter(id => !isSeen(id) && !isTag(id) && !isCat(id) && !isVal(id) && plainOf(id));
+  if (!seen.length && !tags.length && !cats.length && !rest.length) { if (ids.length) toast(isVal(ids[0]) ? 'This shape comes from a property. Change the property, or arrange the canvas another way' : 'This one always stays'); return false; }
+  const next = new Map(), now = id => next.get(id) || plainOf(id), edit = (id, fn) => next.set(id, fn(now(id))), words = []; let bin = false;
+  if (tags.length) {
+    const pics = new Set(tags.flatMap(t => (World.tag(t.tag)?.pics || []).map(p => p.id))), names = tags.map(nameOf).join(', '), one = tags.length === 1, inCat = tags.some(t => t.cat); let c = 'all';
+    if (pics.size || inCat) c = await choose(`Delete ${esc(names)}?`, [inCat && ['out', 'folder', `Only take ${one ? 'it' : 'them'} out of the category`, `The tag${one ? '' : 's'} and the pictures stay.`], ['all', 'trash-2', `Delete the tag${one ? '' : 's'}`, pics.size ? `${plural(pics.size, 'picture')} will lose ${one ? 'this tag' : 'these tags'}. The pictures stay in your atlas.` : 'No picture uses it.']]); if (!c) return false;
+    if (c === 'out') { for (const t of tags) next.set(t.id, { ...t, cat: null, made: true }); words.push(`${names} taken out`); }
+    else { for (const t of tags) { const on = World.tag(t.tag)?.pics || []; for (const p of on) edit(p.id, o => cutTag(o, t.tag)); next.set(t.id, binned(t, { pics: on.map(p => p.id) })); } bin = true; words.push(names); }
   }
-  const p = v && get(v);
-  if (!p) return patch(o.id, { parent: null });
-  // a place moves into its new parent, made smaller if it would not fit
-  const k = Math.min(1, Math.sqrt(areaOf(p) * .3 / areaOf(o))), to = { ...o, parent: p.id, x: p.x, y: p.y, w: o.w * k, h: o.h * k };
-  await save([to, ...descendants(S.objs, o.id).map(q => carry(o, to, q))]);
-  toast(`Moved into ${nameOf(p)}`, { undo: true });
-}
-
-async function newProp(on) {
-  const ideas = [['Mood', 'choice'], ['Source', 'link'], ['Rating', 'rating'], ['Location', 'text'], ['Favourite', 'check'], ['Season', 'choice']].filter(([n]) => !propsOf(on).some(p => fold(p.name) === fold(n)));
-  const f = await ask('Add a property', `
-    <p class="hint">Every ${on === 'photo' ? 'picture' : 'place'} gets this property. Fill it in where you want.</p>
-    <label class="f">Name<input type="text" name="name" required maxlength="40" autocomplete="off"></label>
-    <div class="chips">${ideas.map(([n, t]) => `<button type="button" class="tagb" data-idea="${n}|${t}">${n}</button>`).join('')}</div>
-    <label class="f">What goes in it<select name="type">${Object.entries(TYPES).map(([k, [n]]) => `<option value="${k}">${n}</option>`).join('')}</select></label>
-    <label class="f" id="optl" hidden>Choices, separated by commas<input name="options" placeholder="calm, happy, dreamy" autocomplete="off"></label>`, 'Add', {
-    onopen(d) {
-      const t = $('[name=type]', d), sync = () => { $('#optl', d).hidden = t.value !== 'choice'; }; t.onchange = sync;
-      $$('[data-idea]', d).forEach(b => b.onclick = () => { const [n, k] = b.dataset.idea.split('|'); $('[name=name]', d).value = n; t.value = k; sync(); });
+  if (cats.length) { // tags, pictures and subcategories move one level up
+    const gone = new Set(cats.map(c => c.id)), names = cats.map(nameOf).join(', '), upOf = id => { let p = plainOf(id)?.parent || null; while (p && gone.has(p)) p = plainOf(p)?.parent || null; return p && plainOf(p) ? p : null; }, n = cats.reduce((a, c) => a + World.kidsOf(c.id).length + World.tags().filter(t => t.cat === c.id).length + World.data().pics.filter(o => (o.cats || []).includes(c.id)).length, 0);
+    if (n) { const up = upOf(cats[0].id); if (!await ask(`Delete ${esc(names)}?`, `<p>Its tags, its pictures and the categories in it stay. They move ${up ? `to ${esc(World.nameOf(up))}` : 'one level up'}.</p>`, 'Delete it', { danger: true })) return false; }
+    for (const c of cats) {
+      const up = upOf(c.id), kids = [], mine = [], pics = [];
+      for (const k of World.kidsOf(c.id)) if (!gone.has(k.id)) { kids.push([k.id, up]); edit(k.id, o => ({ ...o, parent: up })); }
+      for (const t of World.tags()) if (t.cat === c.id) { mine.push([t.id, up]); edit(t.id, o => o.del ? o : { ...o, cat: up, made: true }); }
+      for (const p of World.data().pics) if ((p.cats || []).includes(c.id)) { pics.push(p.id); edit(p.id, o => ({ ...o, cats: [...new Set([...o.cats.filter(x => x !== c.id), ...(up ? [up] : [])])] })); }
+      next.set(c.id, binned(c, { kids, tags: mine, pics }));
     }
-  });
-  const name = f?.get('name').trim(); if (!name) return null;
-  const id = newId('F', S.objs);
-  panelFor = null; await save([{ id, t: 'prop', on, name, type: f.get('type'), options: f.get('type') === 'choice' ? parseTags(f.get('options')) : [], added: Date.now() }]);
-  return id;
-}
-async function editProp(id) {
-  const p = get(id), used = live(p.on).filter(o => (o.props || {})[id] != null).length;
-  const f = await ask('Change this property', `<label class="f">Name<input type="text" name="name" required value="${esc(p.name)}" maxlength="40" autocomplete="off"></label>
-    ${p.type === 'choice' ? `<label class="f">Choices, separated by commas<input name="options" value="${esc((p.options || []).join(', '))}" autocomplete="off"></label>` : ''}
-    <p class="hint">Type: ${(TYPES[p.type] || TYPES.text)[0]}. Filled in on ${plural(used, p.on === 'photo' ? 'picture' : 'place')}.</p>
-    <div class="acts"><button class="btn sm warn" value="del" formnovalidate>${ic('trash-2', 17)}Delete this property everywhere</button></div>`);
-  if (!f) return;
-  if (f.choice === 'del') { await removeObjects([id]); return toast(`${p.name} put in the trash`, { undo: true }); }
-  await patch(id, { name: f.get('name').trim() || p.name, ...(p.type === 'choice' ? { options: parseTags(f.get('options')) } : {}) });
-}
-
-// Delete anything. When something stands on a place, ask what should happen to it.
-async function deleteThings(ids, page) {
-  ids = ids.filter(get); if (!ids.length) return false;
-  if (ids.some(isTagThing)) return deleteOnTags(ids, page);
-  const things = ids.map(get), on = new Map(); for (const o of things) if (o.t === 'place') for (const k of descendants(S.objs, o.id)) if (!ids.includes(k.id)) on.set(k.id, k);
-  const what = things.length === 1 ? nameOf(things[0]) : `${things.length} things`; let all = ids, stay = '';
-  if (on.size) {
-    const p = [...on.values()].filter(o => o.t === 'photo').length, l = on.size - p, list = [p && plural(p, 'picture'), l && plural(l, 'place')].filter(Boolean).join(' and '), it = things.length === 1 ? 'it' : 'them';
-    const f = await ask(`Delete ${esc(what)}?`, `<p class="hint">${list} ${on.size === 1 ? 'stands' : 'stand'} on ${it}.</p><div class="start">
-      <button value="one">${ic('layout-grid')}<span><b>Delete only ${things.length === 1 ? esc(what) : 'these'}</b><small>${list} ${on.size === 1 ? 'stays' : 'stay'} on the map.</small></span></button>
-      <button value="all">${ic('trash-2')}<span><b>Delete ${it} and everything on ${it}</b><small>${list} will go in the trash too.</small></span></button></div>
-      <div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true });
-    if (!f) return false; if (f.choice === 'all') all = [...ids, ...on.keys()]; else stay = `. ${list} kept`;
-  }
-  MapView.setMode('explore'); if (openId && all.includes(openId)) go(view, null, folder);
-  await removeObjects(all); toast(`${what} put in the trash${stay}`, { undo: true }); return true;
-}
-const deleteOpen = () => deleteThings([openId], true);
-
-// ---- tags as islands ---------------------------------------------------------
-const without = (o, key) => ({ ...o, tags: (o.tags || []).filter(t => tagKey(t) !== key) }); // its spot is remembered, in case the tag comes back
-async function deleteOnTags(ids, page) {
-  const sets = ids.filter(isTagSet).map(get), lands = ids.filter(isTagLand).map(get), seen = ids.filter(i => i.includes('@')).map(get), next = new Map(), edit = (id, fn) => next.set(id, fn(next.get(id) || S.objs.get(id)));
-  const n = new Set(lands.flatMap(l => TagMap.pics(l.id).map(p => p.id))).size, refs = [...new Set(seen.map(v => v.ref))]; let word;
-  if (lands.length && !page && lands.every(l => l.parent)) { // inside a set there are two things you can mean
-    const from = [...new Set(lands.map(l => nameOf(get(l.parent))))].join(', '), what = lands.map(l => l.name).join(', '), one = lands.length === 1;
-    const f = await ask(`Delete ${esc(what)}?`, `<div class="start"><button value="out">${ic('boxes')}<span><b>Only take ${one ? 'it' : 'them'} out of ${esc(from)}</b><small>The tag${one ? '' : 's'} and the pictures stay.</small></span></button>
-      <button value="all">${ic('trash-2')}<span><b>Delete the tag${one ? '' : 's'}</b><small>${plural(n, 'picture')} will lose ${one ? 'this tag' : 'these tags'}, on every island.</small></span></button></div><div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true });
-    if (!f) return false; MapView.setMode('explore');
-    if (f.choice === 'out') { const by = new Map(); for (const l of lands) by.set(l.parent, [...(by.get(l.parent) || []), l.tag]); await save(setChange([...by].map(([id, out]) => [id, S.objs.get(id).has.filter(k => !out.includes(k))]))); toast(`${what} taken out of ${from}`, { undo: true }); return true; }
-    page = 'asked';
-  }
-  if (sets.length) { word = sets.length === 1 ? nameOf(sets[0]) : plural(sets.length, 'set'); for (const o of setChange(sets.map(k => [k.id, []]))) next.set(o.id, o); for (const k of sets) next.set(k.id, binned({ ...S.objs.get(k.id), color: k.color })); if (!lands.length && !seen.length) word += ' put in the trash. Its tags stay'; }
-  if (lands.length) { // an island is a tag: deleting it takes the tag off its pictures
-    word = lands.length + sets.length === 1 ? lands[0].name : plural(lands.length + sets.length, 'thing');
-    if (n && page !== 'asked' && !await ask(`Delete the tag${lands.length > 1 ? 's' : ''} ${esc(lands.map(l => l.name).join(', '))}?`, `<p>${plural(n, 'picture')} will lose ${lands.length > 1 ? 'these tags' : 'this tag'}. The pictures themselves stay in your atlas.</p>`, 'Delete the tag', { danger: true })) return false;
-    for (const l of new Map(lands.map(l => [homeOf(l.id), { ...l, id: homeOf(l.id) }])).values()) { for (const p of TagMap.pics(l.id)) edit(p.id, o => without(o, l.tag)); const st = S.objs.get(l.id); next.set(l.id, binned({ ...(st && !st.del ? st : { id: l.id, t: 'tagland', tag: l.tag, fit: true, auto: true, added: 1 }), name: l.name, color: l.color }, { pics: TagMap.pics(l.id).map(p => p.id) })); }
+    bin = true; words.push(names);
   }
   if (seen.length) {
-    const one = refs.length === 1, names = [...new Set(seen.map(v => get(v.parent).name))].join(', '), what = one ? nameOf(seen[0]) : plural(refs.length, 'picture');
-    const f = await ask(`Delete ${esc(what)}?`, `<div class="start">
-      <button value="untag">${ic('tag')}<span><b>Only take off the tag ${esc(names)}</b><small>${one ? 'The picture stays' : 'The pictures stay'} everywhere else.</small></span></button>
-      <button value="all">${ic('trash-2')}<span><b>Put ${one ? 'the picture' : 'the pictures'} in the trash</b><small>${one ? 'It disappears' : 'They disappear'} from both maps and every tag.</small></span></button></div>
-      <div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true });
-    if (!f) return false;
-    if (f.choice === 'all') { for (const id of refs) next.set(id, binned(next.get(id) || S.objs.get(id))); word ||= what; }
-    else { for (const v of seen) edit(v.ref, o => without(o, get(v.parent).tag)); word ||= `${names} taken off ${what}`; MapView.setMode('explore'); await save([...next.values()]); toast(word, { undo: true }); return true; }
+    const refs = [...new Set(seen.map(v => v.ref))], one = refs.length === 1, what = one ? nameOf(seen[0]) : plural(refs.length, 'picture'), on = seen.filter(v => get(v.parent)?.tag), names = [...new Set(on.map(v => get(v.parent).name))].join(', '), sub = realCat(World.id) ? World.sub(World.id) : new Set(), direct = refs.filter(id => (plainOf(id).cats || []).some(c => sub.has(c)));
+    const c = on.length || direct.length ? await choose(`Delete ${esc(what)}?`, [on.length && ['untag', 'tag', `Only take off the tag ${esc(names)}`, `${one ? 'The picture stays' : 'The pictures stay'} everywhere else.`], !on.length && direct.length && ['uncat', 'folder', `Only take ${one ? 'it' : 'them'} out of ${esc(World.nameOf(World.id))}`, 'It stays in your library.'], ['all', 'trash-2', `Put ${one ? 'the picture' : 'the pictures'} in the trash`, `${one ? 'It disappears' : 'They disappear'} from every canvas.`]]) : 'all'; if (!c) return false;
+    if (c === 'all') { for (const id of refs) next.set(id, binned(now(id))); bin = true; words.push(what); }
+    else { if (c === 'untag') for (const v of on) edit(v.ref, o => cutTag(o, get(v.parent).tag)); else for (const id of direct) edit(id, o => ({ ...o, cats: o.cats.filter(x => !sub.has(x)) })); words.push(c === 'untag' ? `${names} taken off ${what}` : `${what} taken out`); }
   }
-  MapView.setMode('explore'); if (next.get(openId)?.del) go(view, null, folder);
-  await save([...next.values()]); toast(/trash/.test(word) ? word : `${word} put in the trash`, { undo: true }); return true;
+  for (const id of rest) { next.set(id, binned(plainOf(id))); bin = true; words.push(nameOf(plainOf(id))); }
+  const list = [...next.values()], heads = list.filter(o => o.del); if (heads.length > 1) { const b = heads[0].bin.b; for (const o of heads) o.bin.b = b; } // they come back together
+  MapView.setMode('explore'); const left = next.get(openId)?.del; await save(list); if (left && openId) go(view, null, folder);
+  toast(`${words.length > 2 ? words.length + ' things' : words.join(' and ')}${bin ? ' put in the trash' : ''}`, { undo: true }); return true;
 }
-async function renameTag(land, value) { // renaming an island renames the tag on every picture
-  const name = parseTags(value)[0], key = name && tagKey(name), id = name && tagId(key); if (!name || name === land.name) { panelFor = null; return drawPanel(); }
-  const other = id !== land.id && get(id); if (other && !await ask(`Join ${esc(other.name)}?`, `<p>There is already an island for ${esc(other.name)}. The pictures of ${esc(land.name)} will move there.</p>`, 'Join them')) { panelFor = null; return drawPanel(); }
-  const old = S.objs.get(land.id), out = TagMap.pics(land.id).map(p => { const spots = { ...(p.spots || {}) }; if (id !== land.id) { if (spots[land.id] && !other) spots[id] = spots[land.id]; delete spots[land.id]; } return { ...p, tags: TagMap.swapTag(p.tags, land.tag, name), spots }; });
-  if (id === land.id) out.push({ ...(old || { id, t: 'tagland', tag: key, x: land.x, y: land.y, fit: true, auto: true }), name });
-  else { if (!other) out.push({ ...(old && !old.del ? old : { t: 'tagland', fit: true, auto: true, x: land.x, y: land.y, added: Date.now() }), color: land.color, id, tag: key, name }); out.push({ id: land.id, t: 'tagland', del: true });
-    for (const k of live('tagset')) if (k.has.includes(land.tag)) { const at = { ...(k.at || {}) }; if (at[land.tag] && !at[key]) at[key] = at[land.tag]; delete at[land.tag]; out.push({ ...k, has: [...new Set(k.has.map(t => t === land.tag ? key : t))], at }); } }
-  const was = openId === land.id; openId = was ? null : openId; await save(out); toast(`Renamed to ${name}`, { undo: true }); if (was) go('map', id);
-}
-async function newTag(s) { // an island drawn or inserted on the tag map is a new tag
-  const f = await ask('New tag', '<label class="f">Name<input type="text" name="name" required maxlength="60" placeholder="golden hour" autocomplete="off"></label><p class="hint">Then drag pictures onto it, or add the tag on their pages.</p>', 'Create'), name = parseTags(f?.get('name'))[0]; if (!name) return;
-  const key = tagKey(name), id = tagId(key), there = get(id), under = placeAt(TagMap.objs(), s.x, s.y), up = under?.set ? under.id : under?.parent || null; if (there) { MapView.setMode('explore'); MapView.show([there], .7); return toast(`${there.name} already has an island`); }
-  await save([{ ...s, id, t: 'place', parent: up, tag: key, name, made: true, color: setting.get('fill', '#ffd166'), z: 0, tags: [], props: {}, note: '', unit: Math.min(34, Math.sqrt(s.w * s.h) / 4), added: Date.now() }]);
-  MapView.hold(id); openPaint([id]); drawDeck(); MapView.reveal(); toast(`${name} created. Choose its colour`);
-}
-// ---- sets: tags grouped under a name -------------------------------------------
-// what has to be saved when sets get other tags. A tag that is in no set any more stands alone, close to where it was
-function setChange(list) {
-  const out = new Map(list.map(([id, has]) => { const o = S.objs.get(id), at = { ...(o.at || {}) }; for (const k of Object.keys(at)) if (!has.includes(k)) delete at[k]; return [id, { ...o, has: [...new Set(has)], at }]; })), still = new Set([...live('tagset').filter(o => !out.has(o.id)), ...out.values()].flatMap(o => o.has || []));
-  for (const [id] of list) for (const l of TagMap.all()) if (l.parent === id && !still.has(l.tag)) { const home = homeOf(l.id), o = S.objs.get(home); out.set(home, { ...(o && !o.del ? o : { id: home, t: 'tagland', tag: l.tag, fit: true, added: 1 }), x: l.x, y: l.y, r: 0, auto: true }); }
-  return [...out.values()];
-}
-// tags typed for the first time in a set get an island, although no picture has them yet
-const freshTags = tags => tags.filter(t => !get(tagId(tagKey(t)))).map(t => ({ id: tagId(tagKey(t)), t: 'tagland', tag: tagKey(t), name: t, made: true, fit: true, auto: true, added: Date.now() }));
-const setForm = (name, tags) => `<label class="f">Name<input type="text" name="name" required maxlength="60" placeholder="Summer" autocomplete="off" value="${esc(name)}"></label>${tagPick('tags', tags, 'Tags in this set')}`;
-async function newSet(tags = []) {
-  const f = await ask('New set', setForm('', tags), 'Create'), name = f?.get('name').replace(/\s+/g, ' ').trim(); if (!name) return;
-  const there = live('tagset').find(o => fold(o.name) === fold(name)), list = pickedTags(f, 'tags'), keys = list.map(tagKey);
-  if (there) { await save([...setChange([[there.id, [...there.has, ...keys]]]), ...freshTags(list)]); toast(`Added to your set ${there.name}`, { undo: true }); return showSet(there.id); }
-  const on = keys.map(k => get(tagId(k))).filter(o => o && isPlaced(o)), mid = k => on.length ? on.reduce((a, o) => a + o[k], 0) / on.length : 0, id = newId('K', S.objs);
-  await save([{ id, t: 'tagset', name, has: keys, at: {}, x: mid('x'), y: mid('y'), r: 0, z: 0, k: 1, fit: true, auto: true, note: '', added: Date.now() }, ...freshTags(list)]);
-  toast(`${name} created, with ${plural(keys.length, 'tag')}`, { undo: true }); showSet(id);
-}
-async function editSet(id) {
-  const o = S.objs.get(id), names = o.has.map(k => get(tagId(k))?.name).filter(Boolean);
-  const f = await ask('Change this set', `${setForm(o.name, names)}<div class="acts"><button class="btn sm warn" value="del" formnovalidate>${ic('trash-2', 17)}Delete the set</button></div>`); if (!f) return;
-  if (f.choice === 'del') return deleteThings([id], true);
-  const list = pickedTags(f, 'tags'), hidden = o.has.filter(k => !get(tagId(k))), name = f.get('name').replace(/\s+/g, ' ').trim() || o.name; // keep tags that are only gone for the moment
-  await save([...setChange([[id, [...o.has.filter(k => hidden.includes(k) || list.some(t => tagKey(t) === k)), ...list.map(tagKey)]]]).map(x => x.id === id ? { ...x, name } : x), ...freshTags(list)]); toast(`${name} saved`, { undo: true });
-}
-function showSet(id) { MapView.setMode('explore'); if (view !== 'map' || !TagMap.on) location.hash = '#tags'; setTimeout(async () => { await TagMap.settle(); MapView.show([get(id)], .86); }, 90); }
+const deleteOpen = () => deleteThings([openId]);
 
-async function tagSel() { // give the picked-up pictures one more tag: they appear on that island too
-  const refs = [...new Set(MapView.sels.map(get).map(o => o.ref || o.id))], n = plural(refs.length, 'picture');
-  const f = await ask(`Tag ${n}`, `${tagPick('v', [], 'Tags to add')}<p class="hint">${refs.length === 1 ? 'It appears' : 'They appear'} on each of these islands. Nothing is copied.</p>`, 'Add tags'), t = pickedTags(f, 'v'); if (!t.length) return;
-  await save(refs.map(id => S.objs.get(id)).map(o => ({ ...o, tags: parseTags([...(o.tags || []), ...t].join(',')) }))); toast(`${t.join(', ')} added to ${n}`, { undo: true });
+async function renameTag(o, value) { // the pictures keep the same tag; only the name you see changes
+  const name = parseTags(value)[0]; if (!name || name === o.name) { panelFor = null; return drawPanel(); }
+  const twin = World.tags().find(t => t.id !== o.id && fold(t.name) === fold(name));
+  if (twin) {
+    const c = await choose(`There is already a tag ${esc(twin.label)}`, [['join', 'boxes', 'Join them', `The pictures of ${esc(o.name)} get the tag ${esc(twin.name)}.`], ['keep', 'tag', 'Keep both', 'Same name, two separate tags.']]); if (!c) { panelFor = null; return drawPanel(); }
+    if (c === 'join') { const pics = World.tag(o.tag)?.pics || []; await save([...pics.map(p => ({ ...p, tags: World.swapTag(p.tags, o.tag, twin.word) })), tomb(o)]); toast(`${o.name} joined ${twin.name}`, { undo: true }); return openPage(twin.id); }
+  }
+  await save([{ ...o, name }]); toast(`Renamed to ${name}`, { undo: true });
 }
 
 function lightbox() {
@@ -595,26 +562,24 @@ function lightbox() {
 }
 
 // ---- the library ------------------------------------------------------------
-let look = setting.get('look', 'grid'), sort = setting.get('sort', 'new'), text = '', onTags = [], filt = null, limit = 180, picking = false;
+let sort = setting.get('sort', 'new'), text = '', onTags = [], limit = 180, picking = false;
 const picked = new Set();
+const hayOf = o => fold([o.id, nameOf(o), o.note, ...(o.tags || []).map(World.labelOf), ...World.catsOf(o).flatMap(c => World.path(c.id)).map(c => c.name), ...columnsOf('photo').filter(p => !p.built).map(p => plainText(valueOf(o, p), p))].join(' '));
 function libraryList() {
-  let l = live('photo');
-  if (folder === 'inbox') l = l.filter(o => !isPlaced(o)); else if (folder === 'loose') l = l.filter(o => isPlaced(o) && !get(o.parent)); else if (folder === 'untagged') l = l.filter(o => !(o.tags || []).length); else if (isTagSet(folder)) { const has = new Set(S.objs.get(folder)?.has); l = l.filter(o => (o.tags || []).some(t => has.has(tagKey(t)))); } else if (folder !== 'all') l = l.filter(o => chain(S.objs, o).some(p => p.id === folder));
-  const props = propsOf('photo'), words = fold(text).split(/\s+/).filter(Boolean);
-  l = l.filter(o => matches(S.objs, props, o, words) && onTags.every(t => (o.tags || []).some(x => fold(x) === t)));
-  if (filt) l = l.filter(o => { const v = (o.props || {})[filt.p]; return filt.v === '?' ? v == null : filt.v === '*' ? v != null : String(v) === filt.v; });
+  const l = folder === 'all' ? World.data().pics : folder === 'bare' ? World.picsIn(NONE) : folder === 'untagged' ? World.data().pics.filter(o => !(o.tags || []).length) : World.picsIn(folder), words = fold(text).split(/\s+/).filter(Boolean);
   const by = { new: (a, b) => b.added - a.added, old: (a, b) => a.added - b.added, name: (a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }), date: (a, b) => (b.date || '').localeCompare(a.date || '') };
-  return l.sort(by[sort] || by.new);
+  return l.filter(o => onTags.every(t => (o.tags || []).some(x => tagKey(x) === t)) && (!words.length || (h => words.every(w => h.includes(w)))(hayOf(o)))).sort(by[sort] || by.new);
 }
 // ---- the trash ----------------------------------------------------------------
+const BIN = { photo: 'Picture', cat: 'Category', ground: 'Registered ground', prop: 'Property', db: 'Database', entry: 'Entry', place: 'Place from before version 12. Restored, it becomes a category' };
 function trashPage() {
   const groups = new Map(); for (const o of inBin()) (groups.get(o.bin.b) || groups.set(o.bin.b, []).get(o.bin.b)).push(o);
   const rows = [...groups].sort((a, b) => b[1][0].bin.at - a[1][0].bin.at), bytes = inBin().reduce((n, o) => n + (o.bytes || 0), 0);
   const row = ([b, l]) => {
     const o = l.find(x => b.startsWith(x.id + '.')) || l[0], rest = l.filter(x => x !== o), p = rest.filter(x => x.t === 'photo').length, q = rest.length - p;
-    const what = { photo: 'Picture', place: 'Place', tagset: `Set of ${plural(o.has?.length || 0, 'tag')}`, tagland: o.bin.pics?.length ? `Tag, from ${plural(o.bin.pics.length, 'picture')}` : 'Tag', ground: 'Registered ground', prop: 'Property' }[o.t] || '', also = [p && plural(p, 'picture'), q && plural(q, 'place')].filter(Boolean).join(' and ');
-    return `<li class="binrow">${o.t === 'photo' ? thumb(o) : o.t === 'prop' ? `<span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic((TYPES[o.type] || TYPES.text)[1])}</span>` : swatch(o)}
-      <span class="bt"><b>${esc(nameOf(o))}</b><small>${what}${also ? `, with ${also}` : ''}. ${new Date(o.bin.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</small></span>
+    const what = o.t === 'tagland' ? o.bin.pics?.length ? `Tag, from ${plural(o.bin.pics.length, 'picture')}` : 'Tag' : BIN[o.t] || '', also = [p && plural(p, 'picture'), q && plural(q, 'other thing')].filter(Boolean).join(' and ');
+    return `<li class="binrow">${['prop', 'db'].includes(o.t) ? `<span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic(o.t === 'db' ? 'table-2' : iconOf(o))}</span>` : face(o)}
+      <span class="bt"><b>${esc(tagName(o.name) || o.form || 'Untitled')}</b><small>${what}${also ? `, with ${also}` : ''}. ${new Date(o.bin.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</small></span>
       <button type="button" class="btn sm pri" data-restore="${esc(b)}">${ic('undo-2', 17)}Restore</button><button type="button" class="ib" data-forever="${esc(b)}" aria-label="Delete ${esc(nameOf(o))} for ever" title="Delete for ever">${ic('x')}</button></li>`;
   };
   return `<nav class="crumbs"><button type="button" data-folder="all">Library</button></nav><div class="head"><h2>Trash</h2><span class="hint">${rows.length ? plural(rows.length, 'thing') + (bytes ? ', ' + size(bytes) : '') : ''}</span>${rows.length ? `<button type="button" class="btn sm warn" data-do="emptybin">${ic('trash-2', 17)}Empty the trash</button>` : ''}</div>
@@ -627,55 +592,48 @@ async function deleteForever(b) {
 }
 
 function drawLibrary() {
-  const el = $('#v-library'), f = get(folder), n = countPics(), pics = live('photo');
-  if (!['all', 'inbox', 'loose', 'untagged', 'trash'].includes(folder) && !f) folder = 'all';
-  const inbox = pics.filter(o => !isPlaced(o)).length, loose = pics.filter(o => isPlaced(o) && !get(o.parent)).length;
-  const title = f ? nameOf(f) : { all: 'All pictures', inbox: 'Inbox', loose: 'Not on a place', untagged: 'Without a tag' }[folder], list = libraryList(), subs = f ? kidsOf(f.id) : folder === 'all' ? kidsOf(null) : [];
-  const old = $('.lib', el), top = old && el.dataset.f === folder ? old.scrollTop : 0, hadFocus = document.activeElement?.id === 'lq' && [document.activeElement.selectionStart];
-  const sideBtn = (id, icon, name, c, d = 0) => `<button type="button" data-folder="${id}" style="--d:${d}" ${folder === id ? 'aria-current="true"' : ''}>${icon}<span>${name}</span><small>${c || ''}</small></button>`;
-  const tags = allTags(), props = propsOf('photo');
-  const fopts = props.map(p => { const vals = [...new Set(pics.map(o => (o.props || {})[p.id]).filter(v => v != null).map(String))].sort().slice(0, 40), cur = v => filt?.p === p.id && filt.v === v ? 'selected' : ''; return `<optgroup label="${esc(p.name)}">${p.type === 'check' ? '' : vals.map(v => `<option value="${p.id}|${esc(v)}" ${cur(v)}>${esc(p.type === 'rating' ? '★'.repeat(+v) : v)}</option>`).join('')}<option value="${p.id}|*" ${cur('*')}>${esc(p.name)}: ${p.type === 'check' ? 'yes' : 'filled in'}</option><option value="${p.id}|?" ${cur('?')}>${esc(p.name)}: ${p.type === 'check' ? 'no' : 'empty'}</option></optgroup>`; }).join('');
-  const shown = list.slice(0, limit), mark = o => picking ? `aria-pressed="${picked.has(o.id)}"` : openId === o.id ? 'aria-current="true"' : '';
-  const where = o => { const p = get(o.parent); return p ? nameOf(p) : isPlaced(o) ? 'Not on a place' : 'Inbox'; };
-  const trash = new Set(inBin().map(o => o.bin.b)).size, side = `<nav class="side" aria-label="Folders">${sideBtn('all', ic('images'), 'All pictures', pics.length)}${sideBtn('inbox', ic('inbox'), 'Inbox', inbox)}<hr>
-    ${placeTree().map(([p, d]) => sideBtn(p.id, swatch(p), esc(nameOf(p)), n.get(p.id), d)).join('')}${loose ? '<hr>' + sideBtn('loose', ic('map-pin'), 'Not on a place', loose) : ''}<hr>${sideBtn('trash', ic('trash-2'), 'Trash', trash)}</nav>`;
+  const el = $('#v-library'), all = World.data().pics; if (!['all', 'bare', 'untagged', 'trash'].includes(folder) && !realCat(folder)) folder = 'all';
+  const f = realCat(folder) ? plainOf(folder) : null, bare = World.picsIn(NONE).length, plain = all.filter(o => !(o.tags || []).length).length, count = c => World.picsIn(c.id).length;
+  const title = f ? nameOf(f) : { all: 'All pictures', bare: 'Not in a category', untagged: 'Without a tag' }[folder], subs = f ? World.kidsOf(f.id) : folder === 'all' ? World.kidsOf(null) : [], icon = i => `<span class="sw ics">${ic(i)}</span>`;
+  const old = $('.lib', el), top = old && el.dataset.f === folder ? old.scrollTop : 0, cur = document.activeElement?.id === 'lq' && document.activeElement.selectionStart;
+  const sideBtn = (id, pic, name, c, d = 0) => `<button type="button" data-folder="${id}" style="--d:${d}" ${folder === id ? 'aria-current="true"' : ''}>${pic}<span>${name}</span><small>${c || ''}</small></button>`;
+  const trash = new Set(inBin().map(o => o.bin.b)).size, side = `<nav class="side" aria-label="Folders">${sideBtn('all', ic('images'), 'All pictures', all.length)}${bare ? sideBtn('bare', ic('inbox'), 'Not in a category', bare) : ''}${plain ? sideBtn('untagged', ic('tag'), 'Without a tag', plain) : ''}<hr>
+    ${catTree().map(([c, d]) => sideBtn(c.id, swatch(c), esc(nameOf(c)), count(c), d)).join('')}<hr>${sideBtn('trash', ic('trash-2'), 'Trash', trash)}</nav>`;
   if (folder === 'trash') { el.innerHTML = side + `<div class="lib">${trashPage()}</div>`; el.dataset.f = folder; $('.lib', el).scrollTop = top; return hydrate(el); }
+  const list = libraryList(), shown = list.slice(0, limit), mark = o => picking ? `aria-pressed="${picked.has(o.id)}"` : openId === o.id ? 'aria-current="true"' : '', at = new Set((folder === 'all' ? all : f ? World.picsIn(folder) : list).flatMap(o => (o.tags || []).map(tagKey)));
+  const tags = World.tags().filter(t => at.has(t.tag) || onTags.includes(t.tag)).sort((a, b) => b.pics.length - a.pics.length || a.name.localeCompare(b.name)), fold1 = (id, pic, b, s) => `<button type="button" data-folder="${id}">${pic}<span><b>${b}</b><small>${s}</small></span></button>`;
   el.innerHTML = `${side}
   <div class="lib">
-    ${f || folder !== 'all' ? `<nav class="crumbs"><button type="button" data-folder="all">Library</button>${f ? chain(S.objs, f).map(p => `<span>›</span><button type="button" data-folder="${p.id}">${esc(nameOf(p))}</button>`).join('') : ''}</nav>` : ''}
+    ${folder !== 'all' ? `<nav class="crumbs"><button type="button" data-folder="all">Library</button>${f ? World.path(f.id).slice(0, -1).map(p => `<span>›</span><button type="button" data-folder="${p.id}">${esc(nameOf(p))}</button>`).join('') : ''}</nav>` : ''}
     <div class="head"><h2>${esc(title)}</h2><span class="hint">${plural(list.length, 'picture')}</span>
-      ${f ? `<button type="button" class="btn sm" data-go="${f.id}">Open its page</button>` : ''}
+      ${f ? `<button type="button" class="btn sm" data-world="${f.id}">${ic('log-in', 17)}Enter</button>` : ''}
       <button type="button" class="btn sm" data-do="pick" aria-pressed="${picking}">${picking ? 'Done' : 'Select'}</button></div>
-    ${subs.length || (folder === 'all' && (inbox || trash)) ? `<div class="folders">${folder === 'all' && inbox ? `<button type="button" data-folder="inbox"><span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic('inbox')}</span><span><b>Inbox</b><small>${plural(inbox, 'picture')}</small></span></button>` : ''}${subs.map(p => `<button type="button" data-folder="${p.id}">${swatch(p)}<span><b>${esc(nameOf(p))}</b><small>${plural(n.get(p.id) || 0, 'picture')}</small></span></button>`).join('')}${folder === 'all' && trash ? `<button type="button" data-folder="trash"><span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic('trash-2')}</span><span><b>Trash</b><small>${plural(trash, 'thing')}</small></span></button>` : ''}</div>` : ''}
+    ${subs.length || (folder === 'all' && (bare || trash)) ? `<div class="folders">${subs.map(c => fold1(c.id, face(c), esc(nameOf(c)), plural(count(c), 'picture'))).join('')}${folder === 'all' && bare && subs.length ? fold1('bare', icon('inbox'), 'Not in a category', plural(bare, 'picture')) : ''}${folder === 'all' && trash ? fold1('trash', icon('trash-2'), 'Trash', plural(trash, 'thing')) : ''}</div>` : ''}
     <div class="tools"><input type="search" id="lq" placeholder="Search names, tags, notes, properties" aria-label="Search" value="${esc(text)}">
-      <div class="seg" role="group" aria-label="Layout"><button type="button" data-look="grid" aria-pressed="${look === 'grid'}">${ic('layout-grid', 17)}Grid</button><button type="button" data-look="table" aria-pressed="${look === 'table'}">${ic('table-2', 17)}Table</button></div>
-      <select id="lsort" aria-label="Sort">${Object.entries({ new: 'Newest first', old: 'Oldest first', name: 'By name', date: 'By date taken' }).map(([k, v]) => `<option value="${k}" ${sort === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
-      ${props.length ? `<select id="lfilt" aria-label="Filter by property"><option value="">Any property</option>${fopts}</select>` : ''}</div>
-    ${tags.length ? `<div class="tagrow">${tags.filter(({ t }, i) => i < 40 || onTags.includes(fold(t))).map(({ t, n }) => `<button type="button" class="tagb" data-tag="${esc(fold(t))}" aria-pressed="${onTags.includes(fold(t))}">${esc(t)}<small>${n}</small></button>`).join('')}</div>` : ''}
-    ${!list.length ? `<div class="empty">${pics.length ? '<p>Nothing matches here.</p>' : '<p>No pictures yet. Upload some, use a URL, or drop them anywhere in this window.</p>'}${pics.length ? '' : `<button type="button" class="btn hot" data-do="add">${ic('image-plus')}Add pictures</button>`}</div>`
-      : look === 'grid' ? `<div class="grid">${shown.map(o => `<button type="button" class="card" data-pic="${o.id}" ${mark(o)}>${thumb(o)}${picking ? `<span class="tick">${ic('check', 17)}</span>` : ''}<b>${esc(nameOf(o))}</b><small>${esc((o.tags || []).join(', ') || where(o))}</small></button>`).join('')}</div>`
-      : `<div class="tw"><table><thead><tr><th></th><th>Name</th><th>ID</th><th>Place</th><th>Tags</th><th>Date</th>${props.map(p => `<th>${esc(p.name)}</th>`).join('')}</tr></thead><tbody>${shown.map(o => `<tr data-pic="${o.id}" tabindex="0" ${picking ? `aria-selected="${picked.has(o.id)}"` : mark(o)}><td>${thumb(o)}</td><td><b>${esc(nameOf(o))}</b></td><td>${o.id}</td><td>${esc(where(o))}</td><td>${esc((o.tags || []).join(', '))}</td><td>${o.date ? fmtDate(o.date) : ''}</td>${props.map(p => `<td>${esc(showValue(p, (o.props || {})[p.id]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`}
+      <select id="lsort" aria-label="Sort">${Object.entries({ new: 'Newest first', old: 'Oldest first', name: 'By name', date: 'By date taken' }).map(([k, v]) => `<option value="${k}" ${sort === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+    ${tags.length ? `<div class="tagrow">${tags.filter((t, i) => i < 40 || onTags.includes(t.tag)).map(t => `<button type="button" class="tagb" data-tag="${esc(t.tag)}" aria-pressed="${onTags.includes(t.tag)}">${esc(t.label)}<small>${t.pics.length}</small></button>`).join('')}</div>` : ''}
+    ${!list.length ? `<div class="empty">${all.length ? '<p>Nothing matches here.</p>' : '<p>No pictures yet. Upload some, use a URL, or drop them anywhere in this window.</p>'}${all.length ? '' : `<button type="button" class="btn hot" data-do="add">${ic('image-plus')}Add pictures</button>`}</div>`
+      : `<div class="grid">${shown.map(o => `<button type="button" class="card" data-pic="${o.id}" ${mark(o)}>${thumb(o)}${picking ? `<span class="tick">${ic('check', 17)}</span>` : ''}<b>${esc(nameOf(o))}</b><small>${esc((o.tags || []).map(tagName).join(', ') || World.catsOf(o).map(c => c.name).join(', ')) || '&nbsp;'}</small></button>`).join('')}</div>`}
     ${list.length > limit ? `<div class="empty"><button type="button" class="btn" data-do="more">Show more</button></div>` : ''}
   </div>
-  ${picking ? `<div class="bulk"><b>${picked.size} selected</b><button type="button" class="btn sm" data-bulk="all">All</button>${picked.size ? `<button type="button" class="btn sm" data-bulk="tag">${ic('tag', 17)}Tag</button><button type="button" class="btn sm" data-bulk="move">${ic('map-pin', 17)}Place</button><button type="button" class="btn sm" data-bulk="prop">${ic('sliders-horizontal', 17)}Property</button><button type="button" class="btn sm warn" data-bulk="del">${ic('trash-2', 17)}Delete</button>` : ''}</div>` : ''}`;
+  ${picking ? `<div class="bulk"><b>${picked.size} selected</b><button type="button" class="btn sm" data-bulk="all">All</button>${picked.size ? `<button type="button" class="btn sm" data-bulk="tag">${ic('tag', 17)}Tag</button><button type="button" class="btn sm" data-bulk="cat">${ic('folder', 17)}Category</button><button type="button" class="btn sm" data-bulk="prop">${ic('sliders-horizontal', 17)}Property</button><button type="button" class="btn sm warn" data-bulk="del">${ic('trash-2', 17)}Delete</button>` : ''}</div>` : ''}`;
   el.dataset.f = folder; $('.lib', el).scrollTop = top; hydrate(el);
-  if (hadFocus) { const q = $('#lq'); q.focus(); q.setSelectionRange(...hadFocus, ...hadFocus); }
+  if (cur !== false) { const q = $('#lq'); q.focus(); q.setSelectionRange(cur, cur); }
 }
-// ---- the list of tags ---------------------------------------------------------
+// ---- the list of tags, under their categories -------------------------------------
 let tagText = '', tagSort = setting.get('tagsort', 'name');
 function drawTagList() {
-  const el = $('#v-taglist'), old = $('.lib', el), top = old ? old.scrollTop : 0, cur = document.activeElement?.id === 'tq' && document.activeElement.selectionStart;
-  const on = new Map(); for (const p of live('photo')) for (const k of new Set((p.tags || []).map(tagKey))) (on.get(k) || on.set(k, []).get(k)).push(p);
-  const all = TagMap.lands().map(o => ({ o, pics: on.get(o.tag) || [] })), q = fold(tagText.trim()), sets = tagSets(), used = new Set(sets.flatMap(k => k.has || []));
-  const byName = (a, b) => nameOf(a.o).localeCompare(nameOf(b.o), undefined, { numeric: true }), order = l => l.sort((a, b) => tagSort === 'most' && b.pics.length - a.pics.length || byName(a, b)), fits = ({ o }) => fold(nameOf(o)).includes(q);
-  const row = ({ o, pics }) => `<li class="binrow"><button type="button" class="tl" data-tagfolder="${esc(o.tag)}">${swatch(o)}<span class="bt"><b>${esc(nameOf(o))}</b><small>${plural(pics.length, 'picture')}</small></span><span class="few" aria-hidden="true">${pics.slice(-4).reverse().map(thumb).join('')}</span></button>
-      <button type="button" class="ib" data-gotag="${homeOf(o.id)}" aria-label="Show ${esc(nameOf(o))} on the map" title="Show its island">${ic('map-pin')}</button></li>`;
-  const groups = sets.map(k => { const mine = all.filter(({ o }) => (k.has || []).includes(o.tag)), hit = fold(nameOf(k)).includes(q), l = order(hit ? mine : mine.filter(fits)); return !hit && !l.length ? '' : `<section class="tagset"><div class="binrow seth"><button type="button" class="tl" data-folder="${k.id}">${swatch(k)}<span class="bt"><b>${esc(nameOf(k))}</b><small>${plural(mine.length, 'tag')}, ${plural(TagMap.pics(k.id).length, 'picture')}</small></span></button><button type="button" class="ib" data-setedit="${k.id}" aria-label="Change ${esc(nameOf(k))}" title="Change this set">${ic('pencil-line')}</button><button type="button" class="ib" data-gotag="${k.id}" aria-label="Show ${esc(nameOf(k))} on the map" title="Show it on the map">${ic('map-pin')}</button></div><ul class="binlist taglist">${l.map(row).join('')}</ul></section>`; }).join('');
-  const alone = order(all.filter(({ o }) => !used.has(o.tag)).filter(fits));
-  el.innerHTML = `<div class="lib"><div class="head"><h2>Tags</h2><span class="hint">${all.length ? plural(all.length, 'tag') : ''}${sets.length ? ` and ${plural(sets.length, 'set')}` : ''}</span><button type="button" class="btn sm" data-do="newset">${ic('boxes', 17)}New set</button></div>
-    ${all.length || sets.length ? `<div class="tools"><input type="search" id="tq" placeholder="Search tags" aria-label="Search tags" value="${esc(tagText)}"><select id="tsort" aria-label="Sort">${Object.entries({ name: 'By name', most: 'Most pictures first' }).map(([k, v]) => `<option value="${k}" ${tagSort === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>` : ''}
-    ${groups}${alone.length ? `${sets.length ? '<h3 class="aloneh">Not in a set</h3>' : ''}<ul class="binlist taglist">${alone.map(row).join('')}</ul>` : ''}
-    ${(all.length || sets.length) && !groups && !alone.length ? '<div class="empty"><p>No tag matches.</p></div>' : ''}${all.length || sets.length ? '' : `<div class="empty">${ic('tag', 34)}<p>No tags yet. Add a tag to a picture and it appears here.</p></div>`}</div>`;
+  const el = $('#v-taglist'), old = $('.lib', el), top = old ? old.scrollTop : 0, cur = document.activeElement?.id === 'tq' && document.activeElement.selectionStart, all = World.tags(), tree = catTree(), q = fold(tagText.trim());
+  const order = l => l.sort((a, b) => tagSort === 'most' && b.pics.length - a.pics.length || a.name.localeCompare(b.name, undefined, { numeric: true })), fits = t => fold(t.name).includes(q), ib = (d, i, n) => `<button type="button" class="ib" ${d} aria-label="${n}" title="${n}">${ic(i)}</button>`;
+  const row = t => `<li class="binrow"><button type="button" class="tl" data-tagfolder="${esc(t.tag)}">${swatch({ id: t.id, color: t.color, op: t.st?.op })}<span class="bt"><b>${esc(t.name)}</b><small>${plural(t.pics.length, 'picture')}</small></span><span class="few" aria-hidden="true">${t.pics.slice(-4).reverse().map(thumb).join('')}</span></button>
+      ${ib(`data-tagcat="${t.id}"`, 'folder', `Category of ${esc(t.name)}`)}${ib(`data-see="${t.id}"`, 'map-pin', `Show ${esc(t.name)} on its canvas`)}</li>`;
+  const mineOf = id => all.filter(t => t.cat === id), keep = new Set(tree.filter(([c]) => fold(c.name).includes(q) || mineOf(c.id).some(fits)).flatMap(([c]) => World.path(c.id).map(p => p.id)));
+  const groups = tree.filter(([c]) => keep.has(c.id)).map(([c, d]) => { const mine = mineOf(c.id), l = order(fold(c.name).includes(q) ? mine : mine.filter(fits)); return `<section class="tagset" style="--d:${d}"><div class="binrow seth"><button type="button" class="tl" data-world="${c.id}" aria-label="Enter ${esc(c.name)}">${face(c)}<span class="bt"><b>${esc(c.name)}</b><small>${mine.length ? plural(mine.length, 'tag') + ', ' : ''}${plural(World.picsIn(c.id).length, 'picture')}</small></span></button>${ib(`data-newin="${c.id}"`, 'plus', `New tag in ${esc(c.name)}`)}${ib(`data-cattags="${c.id}"`, 'list-checks', `Choose the tags of ${esc(c.name)}`)}${ib(`data-page="${c.id}"`, 'pencil-line', `Change ${esc(c.name)}`)}</div>${l.length ? `<ul class="binlist taglist">${l.map(row).join('')}</ul>` : ''}</section>`; }).join('');
+  const alone = order(all.filter(t => !t.cat).filter(fits));
+  el.innerHTML = `<div class="lib"><div class="head"><h2>Tags</h2><span class="hint">${all.length ? plural(all.length, 'tag') : ''}</span><button type="button" class="btn sm" data-do="newtag">${ic('tag', 17)}New tag</button><button type="button" class="btn sm" data-do="newcat">${ic('folder', 17)}New category</button></div>
+    ${all.length || tree.length ? `<div class="tools"><input type="search" id="tq" placeholder="Search tags and categories" aria-label="Search tags and categories" value="${esc(tagText)}"><select id="tsort" aria-label="Sort">${Object.entries({ name: 'By name', most: 'Most pictures first' }).map(([k, v]) => `<option value="${k}" ${tagSort === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>` : ''}
+    ${groups}${alone.length ? `${tree.length ? '<h3 class="aloneh">Not in a category</h3>' : ''}<ul class="binlist taglist">${alone.map(row).join('')}</ul>` : ''}
+    ${(all.length || tree.length) && !groups && !alone.length ? '<div class="empty"><p>Nothing matches.</p></div>' : ''}${all.length || tree.length ? '' : `<div class="empty">${ic('tag', 34)}<p>No tags yet. Add a tag to a picture and it appears here.</p></div>`}</div>`;
   $('.lib', el).scrollTop = top; hydrate(el);
   if (cur !== false) { const i = $('#tq'); if (i) { i.focus(); i.setSelectionRange(cur, cur); } }
 }
@@ -684,112 +642,99 @@ $('#v-taglist').addEventListener('change', e => { if (e.target.id === 'tsort') {
 
 const lib = $('#v-library');
 lib.addEventListener('input', e => { if (e.target.id === 'lq') { text = e.target.value; limit = 180; drawLibrary(); } });
-lib.addEventListener('change', e => {
-  if (e.target.id === 'lsort') setting.set('sort', sort = e.target.value);
-  else if (e.target.id === 'lfilt') { const i = e.target.value.indexOf('|'); filt = i < 0 ? null : { p: e.target.value.slice(0, i), v: e.target.value.slice(i + 1) }; } else return;
-  drawLibrary();
-});
-lib.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('tr')) e.target.click(); });
+lib.addEventListener('change', e => { if (e.target.id === 'lsort') { setting.set('sort', sort = e.target.value); drawLibrary(); } });
 lib.addEventListener('click', async e => {
-  const b = e.target.closest('[data-pic],[data-look],[data-tag],[data-bulk]'); if (!b) return;
+  const b = e.target.closest('[data-pic],[data-tag],[data-bulk]'); if (!b) return;
   if (b.dataset.pic) { if (!picking) return openPage(b.dataset.pic); picked.has(b.dataset.pic) ? picked.delete(b.dataset.pic) : picked.add(b.dataset.pic); return drawLibrary(); }
-  if (b.dataset.look) { setting.set('look', look = b.dataset.look); return drawLibrary(); }
   if (b.dataset.tag) { const t = b.dataset.tag; onTags = onTags.includes(t) ? onTags.filter(x => x !== t) : [...onTags, t]; limit = 180; return drawLibrary(); }
-  const ids = [...picked].filter(get), what = b.dataset.bulk, n = plural(ids.length, 'picture');
+  const ids = [...picked].filter(plainOf), what = b.dataset.bulk, n = plural(ids.length, 'picture');
   if (what === 'all') { const l = libraryList(), every = l.every(o => picked.has(o.id)); l.forEach(o => every ? picked.delete(o.id) : picked.add(o.id)); return drawLibrary(); }
-  if (what === 'tag') { const f = await ask(`Tag ${n}`, tagPick('v', [], 'Tags to add'), 'Add tags'), t = pickedTags(f, 'v'); if (!t.length) return; await save(ids.map(get).map(o => ({ ...o, tags: parseTags([...(o.tags || []), ...t].join(',')) }))); toast(`${n} tagged`, { undo: true }); }
-  if (what === 'move') { const f = await ask(`Place ${n}`, `<label class="f">Where<select name="v">${placeOptions('', new Set(), '<option value="">Inbox</option>')}</select></label>`, 'Place them'); if (!f) return; await moveTo(ids, f.get('v') || null); toast(`${n} moved`, { undo: true }); }
-  if (what === 'del') { await removeObjects(ids); picked.clear(); toast(`${n} put in the trash`, { undo: true }); }
-  if (what === 'prop') {
-    let ps = propsOf('photo'); if (!ps.length) { if (!await newProp('photo')) return; ps = propsOf('photo'); }
-    const a = await ask(`Set a property on ${n}`, `<label class="f">Property<select name="p">${ps.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>`, 'Next'); if (!a) return;
-    const p = get(a.get('p')), field = { check: '<select name="v"><option value="1">Yes</option><option value="">No</option></select>', rating: `<select name="v"><option value="">None</option>${[1, 2, 3, 4, 5].map(i => `<option value="${i}">${'★'.repeat(i)}</option>`).join('')}</select>`, choice: `<input type="text" name="v" list="ch" autocomplete="off"><datalist id="ch">${(p.options || []).map(o => `<option value="${esc(o)}">`).join('')}</datalist>`, number: '<input type="number" step="any" name="v">', date: '<input type="date" name="v">' }[p.type] || '<input type="text" name="v" autocomplete="off">';
-    const f = await ask(`Set a property on ${n}`, `<label class="f">${esc(p.name)}${field}</label>`, 'Set it'); if (!f) return;
-    let v = f.get('v').trim(); if (p.type === 'choice' && v && !(p.options || []).includes(v)) await patch(p.id, { options: [...(p.options || []), v] }, { undo: false });
-    if (p.type === 'check') v = !!v; else if (v !== '' && (p.type === 'number' || p.type === 'rating')) v = +v;
-    await setProp(ids, p.id, v); toast(`${p.name} set on ${n}`, { undo: true });
-  }
+  if (what === 'tag') return void addTags(ids); if (what === 'cat') return void pickCats(ids.map(plainOf));
+  if (what === 'del') { await removeObjects(ids, ids[0]); picked.clear(); toast(`${n} put in the trash`, { undo: true }); }
+  if (what === 'prop') { const r = await pickFrom(`Set a property on ${n}`, propsOf('photo').filter(p => !['rollup', 'formula'].includes(p.type)).map(p => ({ id: p.id, name: p.name, icon: ic(iconOf(p), 18) })), [], { one: true, create: true, ok: 'Next', hint: 'Type a new name to make a new property.' }); if (!r) return; const id = r.made[0] ? await propWindow(null, 'photo', { name: r.made[0] }) : r.ids[0], p = id && S.objs.get(id); if (p) await editValue(ids, p); }
 });
 
-// ---- around the map: tray, selection bar, search --------------------------------
-let trayOpen = false, shapesOpen = false;
+// ---- around the canvas: selection bar, search --------------------------------
+let shapesOpen = false, newKind = 'cat';
+const kindHere = () => World.id === ROOT ? 'cat' : World.id === NONE || World.id === EVERY ? 'tag' : newKind;
 function drawDeck() {
-  const m = MapView.mode, ids = MapView.sels, o = ids.length === 1 && get(ids[0]), n = ids.length, box = live('photo').filter(q => !isPlaced(q)), bar = $('#selbar'), tray = $('#tray'), modes = $('.modes');
+  const m = MapView.mode, ids = MapView.sels, o = ids.length === 1 && get(ids[0]), n = ids.length, bar = $('#selbar'), modes = $('.modes');
   $$('button', modes).forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m));
   if (Array.isArray(painting)) { // the colour window follows what is picked up
     const l = ids.filter(id => get(id)?.t === 'place'); if (m !== 'arrange' || !l.length || l.length !== n) painting = false; else if (l.join() !== painting.join()) openPaint(l);
   }
-  $('#paint').hidden = !painting; if (painting) { bar.hidden = tray.hidden = modes.hidden = true; return; }
-  if (m === 'shape') return drawShapeBar(bar, tray, modes);
+  if (m === 'draw') $('#notags').hidden = true;
+  $('#paint').hidden = !painting; if (painting) { bar.hidden = modes.hidden = true; return; }
+  if (m === 'shape') return drawShapeBar(bar, modes);
   bar.classList.remove('shaper'); bar.hidden = m === 'explore'; modes.hidden = m === 'arrange' && (n > 0 || MapView.several);
   bar.classList.toggle('big2', modes.hidden); bar.classList.toggle('inserter', m === 'draw');
-  if (m === 'draw') bar.innerHTML = `<p>Tap a shape to insert it, or draw your own outline with one finger.</p>${landButtons()}`;
-  else if (!modes.hidden) bar.innerHTML = '<p>Tap anything, or draw a loop around several. Two fingers move the map.</p>';
+  if (m === 'draw') { const k = kindHere(); bar.innerHTML = `${realCat(World.id) ? `<div class="seg" role="group" aria-label="What to make">${[['cat', 'folder', 'Category'], ['tag', 'tag', 'Tag']].map(([v, i, t]) => `<button type="button" data-newkind="${v}" aria-pressed="${k === v}">${ic(i, 17)}${t}</button>`).join('')}</div>` : ''}<p>Tap a shape for your new ${k === 'cat' ? 'category' : 'tag'}, or draw your own outline with one finger.</p>${landButtons()}`; }
+  else if (!modes.hidden) bar.innerHTML = '<p>Tap anything, or draw a loop around several. Two fingers move the canvas.</p>';
   else {
-    const named = n === 1 && ids[0].startsWith('N:') && get(ids[0].slice(2)), kind = t => n > 0 && !named && ids.every(id => get(id).t === t), pics = kind('photo'), lands = kind('place'), lock = !named && MapView.locked, v = MapView.measure() || { size: 100, angle: 0 };
-    const t = (act, icon, name, on, full = name) => `<button type="button" class="tool" data-do="${act}" aria-label="${full}" title="${full}" ${on == null ? '' : `aria-pressed="${on}"`}>${ic(icon)}<span>${name}</span></button>`;
-    const first = lock ? `<span class="ttl">Locked</span>` : n ? `<button type="button" class="ib" data-step="-1" aria-label="Smaller" title="Smaller">${ic('minus')}</button><button type="button" class="val" data-do="typesize" id="szv" aria-label="Type a size">${v.size}%</button><button type="button" class="ib" data-step="1" aria-label="Bigger" title="Bigger">${ic('plus')}</button><button type="button" class="val" data-do="typeangle" id="angv" aria-label="Type an angle">${v.angle}°</button>` : '<p>Tap everything you want.</p>';
-    const also = pics && o && o.ref ? TagMap.of(o.ref).filter(v => v.id !== o.id) : [];
+    const named = n === 1 && ids[0].startsWith('N:') && get(ids[0].slice(2)), all = fn => n > 0 && !named && ids.every(id => fn(get(id))), pics = all(x => x.t === 'photo'), lands = all(x => x.t === 'place'), tags = all(x => x.tag && x.group), doors = all(x => x.portal), lock = !named && MapView.locked, v = MapView.measure() || { size: 100, angle: 0 };
+    const t = (act, icon, name, on, full = name) => `<button type="button" class="tool" data-do="${act}" aria-label="${full}" title="${full}" ${on == null ? '' : `aria-pressed="${on}"`}>${ic(icon)}<span>${name}</span></button>`, fixedSpot = World.mode === 'axes';
+    const first = lock ? `<span class="ttl">${fixedSpot ? 'Placed by its properties' : 'Locked'}</span>` : n ? `<button type="button" class="ib" data-step="-1" aria-label="Smaller" title="Smaller">${ic('minus')}</button><button type="button" class="val" data-do="typesize" id="szv" aria-label="Type a size">${v.size}%</button><button type="button" class="ib" data-step="1" aria-label="Bigger" title="Bigger">${ic('plus')}</button><button type="button" class="val" data-do="typeangle" id="angv" aria-label="Type an angle">${v.angle}°</button>` : '<p>Tap everything you want.</p>';
+    const also = pics && o ? World.of(o.ref).filter(q => q.id !== o.id && q.parent) : [], solo = pics && ids.some(id => get(id).solo);
     const list = named ? [t('namereset', 'refresh-cw', 'Reset', null, 'Put the name back'), t('delsel', 'trash-2', 'Hide', null, 'Hide the name')]
-      : lock ? [t('lock', 'lock', 'Unlock')]
+      : lock ? [fixedSpot ? null : t('lock', 'lock', 'Unlock'), pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), pics && t('tagsel', 'tag', 'Add tag', null, 'Add a tag')].filter(Boolean)
       : [t('several', 'list-checks', 'Several', MapView.several, 'Pick several things'), ...(!n ? [] : [
-        lands && t('colour', 'palette', 'Colour'), lands && o && t('shapesel', 'blend', 'Shape', null, 'Edit the shape'), TagMap.on && lands && ids.every(id => get(id).tag) && t('groupsel', 'boxes', 'Group', null, 'Group into a set'), lands && o && o.set && t('settags', 'tag', 'Tags', null, 'Choose its tags'), lands && o && !(o.nn && o.name) && t('nameit', 'type', 'Name', null, o.name ? 'Pick up its name' : 'Give it a name'),
-        pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), t('fliph', 'flip-vertical-2', 'Mirror', null, 'Mirror left to right'), t('flipv', 'flip-horizontal-2', 'Flip', null, 'Flip upside down'), TagMap.on ? pics && t('tagsel', 'tag', 'Add tag', null, 'Add a tag') : t('dup', 'copy-plus', 'Copy', null, 'Duplicate'),
+        doors && o && t('goinsel', 'log-in', 'Enter'), lands && t('colour', 'palette', 'Colour'), lands && o && t('shapesel', 'blend', 'Shape', null, 'Edit the shape'), doors && o && t('coversel', 'image', 'Cover', null, 'Choose its cover'), tags && t('catsel', 'folder', 'Category', null, 'Choose the category'), tags && World.mode === 'tags' && t('ungroup', 'layout-grid', 'Take apart', null, 'Let its pictures stand alone'), lands && o && !(o.nn && o.name) && t('nameit', 'type', 'Name', null, 'Pick up its name'),
+        pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), pics && t('tagsel', 'tag', 'Add tag', null, 'Add a tag'), solo && t('regroup', 'corner-down-right', 'Put back', null, 'Back on the shape of its tag'), t('fliph', 'flip-vertical-2', 'Mirror', null, 'Mirror left to right'), t('flipv', 'flip-horizontal-2', 'Flip', null, 'Flip upside down'), pics && t('dup', 'copy-plus', 'Copy', null, 'Duplicate'),
         t('front', 'bring-to-front', 'Front', null, 'Bring to front'), t('behind', 'send-to-back', 'Back', null, 'Send to back'), t('turnlock', 'rotate-cw', 'Turning', !MapView.turnLock, MapView.turnLock ? 'Turning is off' : 'Turning is on'), t('lock', 'lock-open', 'Lock', null, 'Lock in place'), t('delsel', 'trash-2', 'Delete')])].filter(Boolean);
     const tools = shapesOpen && pics ? `<div class="shapes">${shapeButtons(o ? o.shape || 'round' : '')}</div>` : `<div class="toolrow" style="--n:${list.length > 6 ? Math.ceil(list.length / 2) : Math.max(4, list.length)}">${list.join('')}</div>`;
-    bar.innerHTML = `<div class="r1">${first}<span class="gap"></span>${named ? '<span class="ttl">Name</span>' : o ? `<button type="button" class="btn sm" data-go="${o.ref || homeOf(o.id)}">Open</button>` : n ? `<span class="ttl">${n} picked</span>` : ''}<button type="button" class="btn sm pri" data-do="${shapesOpen ? 'shapes' : 'done'}">${shapesOpen ? 'Back' : 'Done'}</button></div>${tools}${also.length ? `<div class="also"><span>Same picture on</span>${also.map(v => { const l = get(v.parent), k = l.id !== homeOf(l.id) && get(l.parent); return `<button type="button" class="tagb" data-spot="${v.id}">${esc(l.name)}${k ? ' in ' + esc(nameOf(k)) : ''}</button>`; }).join('')}</div>` : ''}`;
+    bar.innerHTML = `<div class="r1">${first}<span class="gap"></span>${named ? '<span class="ttl">Name</span>' : o ? `<button type="button" class="btn sm" data-go="${o.ref || o.id}">Open</button>` : n ? `<span class="ttl">${n} picked</span>` : ''}<button type="button" class="btn sm pri" data-do="${shapesOpen ? 'shapes' : 'done'}">${shapesOpen ? 'Back' : 'Done'}</button></div>${tools}${also.length ? `<div class="also"><span>Same picture on</span>${also.map(q => `<button type="button" class="tagb" data-spot="${q.id}">${esc(get(q.parent).name)}</button>`).join('')}</div>` : ''}`;
   }
   drawShapeIcons(bar);
-  tray.hidden = TagMap.on || !box.length || m === 'draw' || modes.hidden;
-  if (!tray.hidden) {
-    tray.innerHTML = `<div class="hd">${ic('inbox')}<span>${plural(box.length, 'picture')} to place</span>${trayOpen ? `<button type="button" class="btn sm" data-do="placeall">Place all here</button>` : ''}<button type="button" class="btn sm" data-do="tray">${trayOpen ? 'Hide' : 'Show'}</button></div>${trayOpen ? `<div class="row">${box.slice(0, 60).map(q => `<button type="button" data-drop="${q.id}" aria-label="Place ${esc(nameOf(q))}">${thumb(q)}</button>`).join('')}</div>` : ''}`;
-    hydrate(tray);
-  }
 }
 $('#map').addEventListener('pointerdown', () => { if (MapView.mode === 'draw' || MapView.mode === 'shape') $('#toast').hidden = true; }, true);
-// the bar for changing the outline of a place
-const TOOLS = { pull: ['move', 'Pull', 'Drag the edge. Zoom in to change small details.'], add: ['plus', 'Add', 'Start inside, draw outwards, and come back in.'], cut: ['scissors', 'Cut', 'Circle the part to remove, crossing the edge.'], redraw: ['pencil-line', 'Redraw', 'Draw the whole outline again in one loop.'], shapes: ['shapes', 'Shapes', 'Tap a shape to turn the whole place into it.'] };
-function drawShapeBar(bar, tray, modes) {
+// the bar for changing an outline
+const TOOLS = { pull: ['move', 'Pull', 'Drag the edge. Zoom in to change small details.'], add: ['plus', 'Add', 'Start inside, draw outwards, and come back in.'], cut: ['scissors', 'Cut', 'Circle the part to remove, crossing the edge.'], redraw: ['pencil-line', 'Redraw', 'Draw the whole outline again in one loop.'], shapes: ['shapes', 'Shapes', 'Tap a shape to turn it into that.'] };
+function drawShapeBar(bar, modes) {
   const s = MapView.shaping, o = get(s.id); if (!o) return MapView.setMode('explore');
   if (bar.classList.contains('shaper') && document.activeElement?.id === 'reach') document.activeElement.blur();
-  const up = isTagThing(o.id) ? null : chain(S.objs, o).pop(); tray.hidden = modes.hidden = true; bar.hidden = false; bar.classList.remove('inserter'); bar.classList.add('big2', 'shaper');
+  modes.hidden = true; bar.hidden = false; bar.classList.remove('inserter'); bar.classList.add('big2', 'shaper');
   bar.innerHTML = `<div class="r1"><span class="ttl">${esc(nameOf(o))}</span><span class="gap"></span><button type="button" class="btn sm pri" data-do="done">Done</button></div>
     <div class="tools4">${Object.entries(TOOLS).map(([k, [i, n]]) => `<button type="button" data-tool="${k}" aria-pressed="${s.tool === k}">${ic(i)}${n}</button>`).join('')}</div>
     <p class="say">${TOOLS[s.tool][2]}</p>
     ${s.tool === 'shapes' ? landButtons() : ''}
-    ${s.tool === 'pull' ? `<label class="slide"><span>How much follows</span><input type="range" id="reach" min="20" max="200" value="${s.reach}"></label>` : ''}
-    ${up ? `<label class="slide"><input type="checkbox" id="free" ${o.free ? 'checked' : ''}><span>May stick out of ${esc(nameOf(up))}</span></label>` : ''}`;
+    ${s.tool === 'pull' ? `<label class="slide"><span>How much follows</span><input type="range" id="reach" min="20" max="200" value="${s.reach}"></label>` : ''}`;
   drawShapeIcons(bar);
 }
 $('#selbar').addEventListener('input', e => { if (e.target.id === 'reach') MapView.setReach(+e.target.value); });
-$('#selbar').addEventListener('change', e => { if (e.target.id === 'free') patch(MapView.shaping.id, { free: e.target.checked }); });
-function editShape(id) {
-  const o = get(id); if (!o) return; if (o.lock) return toast('This place is locked. Unlock it first');
-  painting = false; go('map', wide() && openId ? id : null); setTimeout(() => MapView.editShape(id), 60);
+// go to the canvas where this thing can be seen, then do something with it
+const homeWorld = id => { if (isTag(id)) return World.tagObj(id)?.cat || NONE; if (isCat(id)) return id === NONE ? ROOT : plainOf(id)?.parent || ROOT; if (isVal(id)) return World.id; const o = plainOf(id); return (o && World.catsOf(o)[0]?.id) || NONE; };
+const shownAs = id => { const o = plainOf(id); if (o?.t === 'photo') return World.of(id); const v = World.objs().get(id); return v ? [v] : []; };
+function onCanvas(id, fn, keep) {
+  const world = view === 'map' && shownAs(id).length ? World.id : shownAs(id).length && World.id !== ROOT ? World.id : homeWorld(id); enter(world, keep && wide() ? id : null);
+  setTimeout(() => { let l = shownAs(id); if (!l.length) { toast(`${nameOf(plainOf(id))} is not on this canvas the way it is arranged now`); return; } fn(l); }, 90);
 }
+function editShape(id) { onCanvas(id, ([o]) => { if (o.lock) return toast('This shape is locked. Unlock it first'); painting = false; MapView.editShape(o.id); }, true); }
 
-// ---- colours, for the background and for places, with HSL or RGB sliders ------------------------------
-// painting: false, 'ground' for the background, or the IDs of the places being coloured
+// ---- colours, for the background and for shapes, with HSL or RGB sliders ------------------------------
+// painting: false, 'ground' for the background, a registered ground, or the IDs of the shapes being coloured
 let painting = false, opac = 1, scale = setting.get('scale', 'hsl'), hsl = [0, 0, 0], rgb = [0, 0, 0];
 const SCALES = { hsl: [['Hue', 360, '°'], ['Saturation', 100, '%'], ['Lightness', 100, '%']], rgb: [['Red', 255, ''], ['Green', 255, ''], ['Blue', 255, '']] };
 function readColour() {
-  const p = painting !== 'ground' && get([].concat(painting)[0]); rgb = hexToRgb(p ? colourOf(p) : MapView.ground()); opac = p ? opacityOf(p) : 1;
+  const p = painting !== 'ground' && plainOf([].concat(painting)[0]); rgb = hexToRgb(p ? hueOf(p) : MapView.ground()); opac = p ? opacityOf(p) : 1;
   const h = rgbToHsl(rgb); hsl = h[1] ? h : [hsl[0], 0, h[2]];
 }
 function openPaint(what) {
-  painting = what; trayOpen = false; if (!Array.isArray(what)) { MapView.setMode('explore'); if (innerWidth <= 820 && openId) go('map'); }
+  painting = what; if (!Array.isArray(what)) { MapView.setMode('explore'); if (innerWidth <= 820 && openId) go('map'); }
   readColour(); buildPaint();
 }
-// the colours already on the map, so islands can match
+// the colours already on this canvas, so shapes can match
 function usedColours() { const n = new Map(); for (const c of [...liveOn('place').map(colourOf), MapView.ground()]) n.set(c.toLowerCase(), (n.get(c.toLowerCase()) || 0) + 1); return [...n].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([c]) => c); }
+// a picture behind everything on this canvas
+const backRow = () => { const b = World.record().bg, p = b?.pic && plainOf(b.pic); return `<div class="r1 backp">${p ? thumb(p) : ''}<button type="button" class="btn sm" data-do="backpic">${ic('image', 17)}${p ? 'Change the picture' : 'Use a picture'}</button>${p ? `<button type="button" class="btn sm" data-do="backnone">Remove</button>` : ''}</div>${p ? `<div class="chan"><label for="bp">Picture</label><input type="range" id="bp" data-bp min="5" max="100" value="${Math.round((b.po ?? 1) * 100)}" style="--track:linear-gradient(90deg,transparent,var(--mut))"><input type="number" data-bp min="5" max="100" value="${Math.round((b.po ?? 1) * 100)}" aria-label="Strength of the picture in percent"></div>` : ''}`; };
+const setBack = change => { const w = World.record(); return save([{ ...w, bg: { ...(w.bg || {}), ...change } }]); };
 function buildPaint() {
-  $('#paint').innerHTML = `<div class="r1"><b class="ttl">${painting === 'ground' ? 'Background' : !Array.isArray(painting) ? 'Ground: ' + esc(get(painting).name) : painting.length === 1 ? esc(nameOf(get(painting[0]))) : painting.length + ' places'}</b><span class="gap"></span><div class="seg" role="group" aria-label="Colour system"><button type="button" data-scale="hsl" aria-pressed="${scale === 'hsl'}">HSL</button><button type="button" data-scale="rgb" aria-pressed="${scale === 'rgb'}">RGB</button></div><button type="button" class="ib" data-do="paintclose" aria-label="Close">${ic('x')}</button></div>
+  $('#paint').innerHTML = `<div class="r1"><b class="ttl">${painting === 'ground' ? 'Background of ' + esc(World.nameOf(World.id)) : !Array.isArray(painting) ? 'Ground: ' + esc(get(painting).name) : painting.length === 1 ? esc(nameOf(get(painting[0]))) : painting.length + ' shapes'}</b><span class="gap"></span><div class="seg" role="group" aria-label="Colour system"><button type="button" data-scale="hsl" aria-pressed="${scale === 'hsl'}">HSL</button><button type="button" data-scale="rgb" aria-pressed="${scale === 'rgb'}">RGB</button></div><button type="button" class="ib" data-do="paintclose" aria-label="Close">${ic('x')}</button></div>
     ${SCALES[scale].map(([n, max, u], i) => `<div class="chan"><label for="ch${i}">${n}</label><input type="range" id="ch${i}" data-ch="${i}" min="0" max="${max}" step="1"><input type="number" data-num="${i}" min="0" max="${max}" aria-label="${n}${u ? ' in ' + (u === '%' ? 'percent' : 'degrees') : ''}"></div>`).join('')}
-    ${painting === 'ground' ? '' : `<div class="chan"><label for="op">Opacity</label><input type="range" id="op" data-op min="0" max="100" step="1"><input type="number" data-op min="0" max="100" aria-label="Opacity in percent"></div>`}
-    ${typeof painting === 'string' && painting !== 'ground' ? '' : `<div class="myg">${groundButtons(Array.isArray(painting) && get(painting[0]))}<button type="button" data-do="regpaint">${ic('bookmark-plus', 18)}<span>Register</span></button></div>`}
+    ${painting === 'ground' ? backRow() : `<div class="chan"><label for="op">Opacity</label><input type="range" id="op" data-op min="0" max="100" step="1"><input type="number" data-op min="0" max="100" aria-label="Opacity in percent"></div>`}
+    ${typeof painting === 'string' && painting !== 'ground' ? '' : `<div class="myg">${groundButtons(Array.isArray(painting) && plainOf(painting[0]))}<button type="button" data-do="regpaint">${ic('bookmark-plus', 18)}<span>Register</span></button></div>`}
     <div class="used">${usedColours().map(c => `<button type="button" data-use="${c}" style="background:${c}" aria-label="Use ${c}"></button>`).join('')}</div>
     <div class="r1"><span class="patch"></span><input id="hex" aria-label="Colour code" maxlength="7" spellcheck="false" autocomplete="off"><span class="gap"></span>${painting === 'ground' ? '<button type="button" class="btn sm" data-do="paintreset">Default</button>' : '<button type="button" class="btn sm pri" data-do="paintclose">Done</button>'}</div>`;
-  showPaint();
+  hydrate($('#paint')); showPaint();
 }
 function showPaint(skip) {
   const v = scale === 'hsl' ? hsl : rgb, hex = rgbToHex(rgb), css = (i, x) => { const w = [...v]; w[i] = x; return rgbToHex(scale === 'hsl' ? hslToRgb(w) : w); };
@@ -801,24 +746,25 @@ function showPaint(skip) {
   if ($('#hex') !== skip) $('#hex').value = hex; $('.patch').style.background = hex;
 }
 const paintBox = $('#paint');
-onChange(() => queueMicrotask(() => { if (painting && !paintBox.contains(document.activeElement?.closest?.('input'))) { if (typeof painting === 'string' && painting !== 'ground' && !get(painting)) { painting = false; return drawDeck(); } readColour(); buildPaint(); } }));
+onChange(() => queueMicrotask(() => { if (painting && !paintBox.contains(document.activeElement?.closest?.('input'))) { if (typeof painting === 'string' && painting !== 'ground' && !plainOf(painting)) { painting = false; return drawDeck(); } readColour(); buildPaint(); } }));
 paintBox.addEventListener('input', e => {
   const t = e.target, i = +(t.dataset.ch ?? t.dataset.num);
+  if ('bp' in t.dataset) { const v = clamp(+t.value, 5, 100); MapView.tryBack(v / 100); $$('#paint [data-bp]').forEach(x => { if (x !== t) x.value = v; }); return; }
   if ('op' in t.dataset) { if (t.value === '') return; opac = clamp(+t.value, 0, 100) / 100; }
   else if (t.id === 'hex') { const h = '#' + t.value.replace('#', '').trim(); if (!isHex(h)) return; rgb = hexToRgb(h); const q = rgbToHsl(rgb); hsl = q[1] ? q : [hsl[0], 0, q[2]]; }
   else { if (t.value === '') return; const v = clamp(+t.value, 0, SCALES[scale][i][1]); if (scale === 'hsl') { hsl[i] = v; rgb = hslToRgb(hsl).map(Math.round); } else { rgb[i] = v; const h = rgbToHsl(rgb); hsl = h[1] ? h : [hsl[0], 0, h[2]]; } }
   tryPaint(); showPaint(t);
 });
-const tryPaint = () => painting === 'ground' ? MapView.tryColour(rgbToHex(rgb)) : MapView.tryFill({ ids: new Set(Array.isArray(painting) ? painting : users(get(painting)).map(p => p.id)), color: rgbToHex(rgb), op: opac });
+const tryPaint = () => painting === 'ground' ? MapView.tryColour(rgbToHex(rgb)) : MapView.tryFill({ ids: new Set(Array.isArray(painting) ? painting : users(plainOf(painting)).map(p => p.id)), color: rgbToHex(rgb), op: opac });
 // letting go of a slider saves the colour, as one step you can undo
 function keepPaint() {
   const color = rgbToHex(rgb);
-  if (painting === 'ground') { if (color !== get(background())?.color) save([{ id: background(), t: 'set', name: 'Background', color }]); }
+  if (painting === 'ground') { if (color !== MapView.ground(true)) setBack({ color }); }
   else if (typeof painting === 'string') { const g = get(painting); if (g && (g.color !== color || g.op !== opac)) changeGround(g, { color, op: opac, edge: !!g.edge }); }
-  else if (painting) { const l = painting.map(get).filter(o => o && (colourOf(o) !== color || opacityOf(o) !== opac)); setting.set('fill', color); if (l.length) save(l.map(o => ({ ...o, color, op: opac, edge: hasEdge(o) }))); }
+  else if (painting) { const l = painting.map(plainOf).filter(o => o && (hueOf(o) !== color || opacityOf(o) !== opac)); setting.set('fill', color); if (l.length) save(l.map(o => ({ ...o, color, op: opac, edge: hasEdge(o) }))); }
   MapView.tryColour(null); MapView.tryFill(null); showPaint();
 }
-paintBox.addEventListener('change', keepPaint);
+paintBox.addEventListener('change', e => { if ('bp' in e.target.dataset) { MapView.tryBack(null); return setBack({ po: clamp(+e.target.value, 5, 100) / 100 }); } keepPaint(); });
 paintBox.addEventListener('click', e => {
   const b = e.target.closest('[data-scale],[data-use],[data-ground]'); if (!b) return;
   if (b.dataset.ground) { if (Array.isArray(painting)) wearGround(b.dataset.ground, painting); else { rgb = hexToRgb(get(b.dataset.ground).color); return keepPaint(); } readColour(); return buildPaint(); }
@@ -837,51 +783,22 @@ $('#selbar').addEventListener('pointerdown', e => {
 $('#selbar').addEventListener('click', e => { const b = e.target.closest('[data-step]'); if (b && e.detail === 0) MapView.nudge({ k: b.dataset.step === '1' ? 1.05 : 1 / 1.05 }); }); // keyboard
 for (const ev of ['pointerup', 'pointercancel', 'blur']) addEventListener(ev, () => clearTimeout(stepT), true);
 
-async function duplicate() {
-  if (TagMap.on) return;
-  const made = [], picked = []; let land = false;
-  for (const o of MapView.sels.map(get)) {
-    if (!o) continue; const d = Math.min(o.w, o.h) * .15;
-    if (o.t === 'photo') {
-      const id = newId('P', S.objs), row = await dbGet('img', o.id); if (!row && !linkOf(o)) continue;
-      if (row) await putImage(id, row.full, row.thumb); made.push({ ...o, id, x: o.x + d, y: o.y + d, z: topZ(), added: Date.now(), lock: false }); picked.push(id);
-    } else { // a place, with the smaller places on it
-      land = true; const ids = new Map(), all = [o, ...descendants(S.objs, o.id).filter(k => k.t === 'place')]; for (const k of all) ids.set(k.id, newId('L', S.objs));
-      for (const k of all) made.push({ ...k, id: ids.get(k.id), parent: k === o ? o.parent : ids.get(k.parent), x: k.x + d, y: k.y + d, z: (k.z || 0) + 1, added: Date.now(), lock: false }); picked.push(ids.get(o.id));
-    }
+async function duplicate() { // a new, separate picture object, next to the first one
+  const made = [], l = MapView.sels.map(get).filter(o => o?.ref), W = World.record(), at = { ...(W.at || {}) }, ids = [];
+  for (const v of l) {
+    const o = S.objs.get(v.ref), id = newId('P', S.objs), row = await dbGet('img', o.id), d = Math.min(v.w, v.h) * .15; if (!row && !linkOf(o)) continue;
+    if (row) await putImage(id, row.full, row.thumb); const spots = {}; if (v.parent) { const L = get(v.parent), [x, y] = toLocal(L, v.x + d, v.y + d), m = Math.sqrt(L.w * L.h); spots[v.parent] = { u: x / L.w, v: y / L.h, s: v.w / m, q: v.w / v.h, r: (v.r || 0) - (L.r || 0) }; } else at[id] = { ...(at[o.id] || {}), x: v.x + d, y: v.y + d, w: v.w, r: v.r || 0, l: undefined };
+    made.push({ ...o, id, spots, added: Date.now() }); ids.push(id);
   }
-  if (!made.length) return; await save(made); MapView.select(picked);
-  toast(`${picked.length === 1 ? 'Copy' : picked.length + ' copies'} made${land ? ', without the pictures on it' : ''}`, { undo: true });
+  if (!made.length) return; await save([...made, { ...W, at }]); MapView.select(ids.flatMap(id => World.of(id).slice(0, 1)).map(v => v.id));
+  toast(`${made.length === 1 ? 'Copy' : made.length + ' copies'} made`, { undo: true });
 }
 const patchSel = fn => { MapView.flush(); return save(MapView.sels.map(get).filter(Boolean).map(o => ({ ...o, ...fn(o) }))); };
-// place from the tray: onto whatever is in the middle of the screen
-async function placeHere(ids) {
-  const [x, y] = MapView.center(), p = placeAt(S.objs, x, y);
-  if (p) { await moveTo(ids, p.id); toast(`Placed on ${nameOf(p)}`, { undo: true }); }
-  else {
-    const s = 90 / MapView.view.s, spots = openSpots(S.objs, x, y, s, ids.length); // next to what is there, never on top of it
-    await save(ids.map((id, i) => { const o = get(id), a = o.ar || 1, w = a >= 1 ? s : s * a; return { ...o, parent: null, x: spots[i][0], y: spots[i][1], w, h: w / a, r: 0, z: topZ() }; })); toast('Placed on the map', { undo: true });
-    const box = $('#map').getBoundingClientRect(); if (ids.map(get).some(o => { const [a, b] = MapView.toScreen(o.x, o.y); return a < 50 || a > box.width - 70 || b < 120 || b > box.height - 190; })) MapView.show([...ids.map(get), { x, y, w: s, h: s, r: 0 }], .5); // bring them all into view
-  }
-  if (ids.length === 1) { const o = get(ids[0]); if (Math.max(o.w, o.h) * MapView.view.s < 40) MapView.show([o], .3); }
-}
-// the place an outline lies on, if that one is bigger
-function under(s) { let up = placeAt(S.objs, s.x, s.y); while (up && areaOf(up) < areaOf(s)) up = get(up.parent); return up || null; }
-async function createPlace(s, up, more) {
-  const id = newId('L', S.objs), p = { id, t: 'place', color: setting.get('fill', '#ffd166'), parent: up ? up.id : null, ...s, z: Math.max(0, ...live('place').map(q => q.z || 0)) + 1, tags: [], props: {}, note: '', added: Date.now(), ...more };
-  // pictures already lying on this ground now belong to it
-  const after = new Map(S.objs).set(id, p), adopt = live('photo').filter(o => isPlaced(o) && !o.back && inOutline(p, o.x, o.y) && placeAt(after, o.x, o.y)?.id === id).map(o => ({ ...o, parent: id }));
-  await save([p, ...adopt]); MapView.hold(id); return p;
-}
-// insert a ready-made shape; it keeps its full outline even when it hangs over an island's edge
-async function insertShape(kind) {
-  if (TagMap.on) return newTag(MapView.landShape(kind));
-  const s = MapView.landShape(kind), p = await createPlace(s, under(s), { name: '', free: true });
-  drawDeck(); toast(`${p.form} inserted`, { undo: true });
-}
+const selRefs = () => [...new Set(MapView.sels.map(get).filter(Boolean).map(o => o.ref || o.id))];
+const insertShape = kind => kindHere() === 'cat' ? newCat(undefined, MapView.landShape(kind)) : newTag(MapView.landShape(kind));
 
 Object.assign(MapView.on, {
-  tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); if (o) openPage(o.ref || homeOf(o.id)); else if (openId) go('map'); },
+  tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); if (o?.portal) throughPortal(o); else if (o) openPage(o.ref || o.id); else if (openId) go('map'); },
   select: () => { queueMicrotask(followPick); shapesOpen = false; if (MapView.mode === 'arrange' && MapView.sels.length) setting.set('knowsHold', true); drawDeck(); },
   live: () => { const v = MapView.measure(), a = $('#szv'), b = $('#angv'); if (v && a && b) { a.textContent = v.size + '%'; b.textContent = v.angle + '°'; } },
   // dragging something over the trash button
@@ -891,31 +808,29 @@ Object.assign(MapView.on, {
   },
   toBin: () => DO.delsel(),
   toast: (m, undo = true) => toast(m, { undo }), deck: () => $('.deck').offsetHeight,
-  ready: () => { if (!setting.get(TagMap.on ? 'view.tags' : 'view')) MapView.showAll(true); },
-  async drawn(s) {
-    if (!s) return toast('Draw a closed loop, like a small island');
-    if (TagMap.on) return newTag(s);
-    const up = under(s);
-    const f = await ask('New place', `<label class="f">Name<input type="text" name="name" required placeholder="${up ? 'Hidden cove' : 'Winter island'}" autocomplete="off"></label>
-      <p class="hint">${up ? 'It will be inside ' + esc(nameOf(up)) + '.' : 'It will stand alone.'}</p>`, 'Create');
-    if (!f) return;
-    const p = await createPlace(s, up, { name: f.get('name').trim() || 'New place' });
-    openPaint([p.id]); drawDeck(); MapView.reveal(); toast(`${p.name} created. Choose its colour`);
-  }
+  ready: () => { if (!setting.get('view.' + World.id)) MapView.showAll(true); },
+  // something was let go on a portal
+  async dropped(after) {
+    const out = new Map(), now = id => out.get(id) || plainOf(id);
+    for (const a of after) if (a.tag) out.set(a.tag, { ...now(a.tag), cat: a.cat, made: true }); else if (a.pic) out.set(a.pic, { ...now(a.pic), cats: [...new Set([...(now(a.pic).cats || []), a.cat])] });
+    if (out.size) await save([...out.values()]);
+    const l = after.filter(a => a.ask), into = l[0]?.into; if (!l.length) return; const names = l.map(a => nameOf(plainOf(a.ask))).join(', ');
+    if (await choose(`Put ${esc(names)} inside ${esc(World.nameOf(into))}?`, [['in', 'folder', 'Yes, make it a category inside', `You find it again when you enter ${esc(World.nameOf(into))}.`], ['stay', 'move', 'No, I only moved it']]) === 'in') { MapView.setMode('explore'); await setParent(l.map(a => a.ask), into); }
+  },
+  drawn: s => { if (!s) return toast('Draw a closed loop'); return kindHere() === 'cat' ? newCat(undefined, s) : newTag(s); }
 });
 const q = $('#q'), hits = $('#hits');
 function search() {
   const words = fold(q.value).split(/\s+/).filter(Boolean); if (!words.length) { hits.hidden = true; return; }
-  const props = propsOf('photo'), score = o => fold(o.name).startsWith(words[0]) ? 0 : 1;
-  const l = TagMap.on ? [...TagMap.sets().filter(o => words.every(w => fold(nameOf(o)).includes(w))), ...TagMap.lands().filter(o => words.every(w => o.tag.includes(w))), ...live('photo').filter(o => (o.tags || []).length && matches(S.objs, props, o, words))].slice(0, 8) : [...live('place').filter(o => matches(S.objs, propsOf('place'), { ...o, parent: null }, words)), ...live('photo').filter(o => matches(S.objs, props, o, words))].sort((a, b) => score(a) - score(b)).slice(0, 8);
-  hits.innerHTML = l.length ? l.map(o => `<li><button type="button" class="hit" data-find="${o.id}">${o.t === 'photo' ? thumb(o) : swatch(o)}<span><b>${esc(nameOf(o))}</b><small>${o.set ? 'Set' : o.tag ? 'Tag' : o.t === 'place' ? 'Place' : TagMap.on ? esc(o.tags.join(', ')) : isPlaced(o) ? esc(chain(S.objs, o).map(nameOf).join(' › ') || 'Not on a place') : 'Inbox'}</small></span></button></li>`).join('') : '<li class="hint" style="padding:10px">Nothing found</li>';
+  const by = l => l.filter(o => words.every(w => fold(nameOf(o)).includes(w))).sort((a, b) => fold(nameOf(b)).startsWith(words[0]) - fold(nameOf(a)).startsWith(words[0]));
+  const l = [...by(World.cats()).slice(0, 5), ...by(World.tags().map(t => World.tagObj(t.id))).slice(0, 5), ...World.data().pics.filter(o => { const h = hayOf(o); return words.every(w => h.includes(w)); }).slice(0, 8), ...by(live('entry')).slice(0, 4)].slice(0, 12);
+  const what = o => o.t === 'cat' ? 'Category' + (o.parent ? ' in ' + pathName(o.parent) : '') : o.t === 'tagland' ? 'Tag' + (o.cat ? ' in ' + pathName(o.cat) : '') : o.t === 'entry' ? dbName(o.db) : (o.tags || []).map(tagName).join(', ') || World.catsOf(o).map(c => c.name).join(', ') || 'Not in a category';
+  hits.innerHTML = l.length ? l.map(o => `<li><button type="button" class="hit" data-find="${o.id}">${face(o)}<span><b>${esc(nameOf(o))}</b><small>${esc(what(o))}</small></span></button></li>`).join('') : '<li class="hint" style="padding:10px">Nothing found</li>';
   hits.hidden = false; hydrate(hits);
 }
 q.addEventListener('input', search); q.addEventListener('focus', search);
 q.addEventListener('keydown', e => { if (e.key === 'Enter') $('.hit', hits)?.click(); if (e.key === 'Escape') { q.value = ''; hits.hidden = true; } });
-const locate = o => { // on the tag map, show every island the picture is on
-  const l = !TagMap.on ? [o] : o.t === 'photo' ? TagMap.of(o.id) : o.tag ? TagMap.islands(homeOf(o.id)) : [o]; if (l.length) MapView.show(l, o.t !== 'photo' ? .8 : l.length > 1 ? .6 : .42);
-};
+const locate = (id, page) => onCanvas(id, l => MapView.show(l, isTag(id) || isCat(id) ? .7 : l.length > 1 ? .6 : .42), page);
 
 // ---- sync and data ------------------------------------------------------------
 let installer = null;
@@ -938,12 +853,12 @@ async function drawData() {
       <li><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Create a key</a> (GitHub calls it a fine-grained token). Pick “Only select repositories”, choose that one, and under Permissions give <b>Contents: Read and write</b>.</li>
       <li>Paste both here, on each device.</li></ol>${connectForm()}`}
   </div>
-  <div class="box"><h2>Backup</h2><p>One zip file with every picture and all their properties. The pictures inside are normal files, sorted in folders by place.</p>
+  <div class="box"><h2>Backup</h2><p>One zip file with every picture and all their properties. The pictures inside are normal files, sorted in folders by category.</p>
     <div class="acts"><button type="button" class="btn pri" data-do="backup">${ic('download')}Save a backup</button><button type="button" class="btn" data-do="restore">${ic('upload')}Restore a backup</button></div>
     <p>Restoring adds what is missing and keeps the newest version of everything.</p></div>
   <div class="box"><h2>Install as an app</h2>${app ? '<p>You are using the installed app.</p>' : file ? '<p>You opened the file directly, which is fine for trying it. To install it and to sync, put it online first.</p>' : installer ? `<p>It gets its own icon and window, and works without internet.</p><div class="acts"><button type="button" class="btn pri" data-do="install">${ic('smartphone')}Install</button></div>` : '<p>In Chrome or Edge, open the browser menu and choose “Install app” or “Add to home screen”. It then has its own icon and works without internet.</p>'}
     <p>Once installed on Android, this app appears in the Share menu, so you can send pictures here from your gallery.</p><p><a href="guide.html">Read the guide</a>. Version ${APP_VERSION}.</p></div>
-  <div class="box"><h2>Pictures</h2><div class="state">${plural(pics.length, 'picture')}, ${size(bytes)}. ${plural(live('place').length, 'place')}.</div>
+  <div class="box"><h2>Pictures</h2><div class="state">${plural(pics.length, 'picture')}, ${size(bytes)}. ${plural(World.tags().length, 'tag')}.</div>
     <label class="f">Size kept for new pictures<select id="max">${[[1400, 'Small, 1400 px'], [2048, 'Good, 2048 px'], [3000, 'Large, 3000 px'], [0, 'Original file']].map(([v, n]) => `<option value="${v}" ${v === max ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <p>GitHub recommends keeping a repository under 1 GB. At “Good”, that is very roughly 2,000 to 3,000 pictures.</p></div>
   </div>`;
@@ -965,7 +880,7 @@ async function backup() {
       add('atlas.json', new TextEncoder().encode(JSON.stringify({ app: 'picture-atlas', version: 1, objects: [...S.objs.values()] }, null, 1)));
       for (const [i, o] of pics.entries()) {
         if (i % 20 === 0) toast(`Packing ${i} of ${pics.length}`);
-        const dir = o.del ? 'trash' : chain(S.objs, o).map(p => slug(nameOf(p))).join('/') || (isPlaced(o) ? 'not-on-a-place' : 'inbox'), row = await dbGet('img', o.id);
+        const dir = o.del ? 'trash' : World.path(World.catsOf(o)[0]?.id).map(p => slug(nameOf(p))).join('/') || 'not-in-a-category', row = await dbGet('img', o.id);
         add(`pictures/${dir}/${slug(nameOf(o))}_${o.id}.${o.ext || 'jpg'}`, new Uint8Array(await row.full.arrayBuffer()));
       }
       z.end();
@@ -986,38 +901,39 @@ async function restore(file) {
       const full = new Blob([bytes], { type: MIME[m[2]] || 'image/jpeg' }); await putImage(m[1], full, (await shrink(full, 360, .8)).blob); n++;
       if (n % 10 === 0) toast(`Restoring ${n} pictures`);
     }
-    announce({ remote: false, ids: [] }); toast(`Restored: ${plural(n, 'picture')} and ${plural(fresh.length, 'change')}`);
+    announce({ remote: false, ids: [] }); await upgrade(); toast(`Restored: ${plural(n, 'picture')} and ${plural(fresh.length, 'change')}`);
   } catch (e) { console.warn(e); toast('That file is not a Picture atlas backup'); }
 }
 
 // ---- one place for all the buttons -------------------------------------------------
 const DO = {
+  ...DBDO,
   trash: () => MapView.mode === 'arrange' && MapView.sels.length ? DO.delsel() : (limit = 180, go('library', null, 'trash')), emptybin: () => deleteForever(null),
-  add: addPictures,
-  undo: async () => { MapView.flush(); $('#toast').hidden = true; if (await undoLast()) toast('Undone'); if (painting) { readColour(); showPaint(); } },
+  add: addPictures, newcat: () => newCat(), newtag: () => newTag(), newsub: () => newCat(openId),
+  undo: async () => { MapView.flush(); $('#toast').hidden = true; if (await undoLast()) toast('Undone'); if (painting) { readColour(); buildPaint(); } },
   reload: () => location.reload(), fit: () => MapView.showAll(), zin: () => MapView.zoom(1.7), zout: () => MapView.zoom(1 / 1.7),
   close: () => { pin(false); go(view, null, folder); }, panel: togglePanel, overview: showList,
-  register: () => { const o = get(openId); return registerGround(o, [o.id]); }, regupdate: () => { const o = get(openId); return changeGround(get(o.gid), lookOf(o)); },
-  regpaint: () => { const l = Array.isArray(painting) ? painting : [], p = get(l[0]); return registerGround({ color: rgbToHex(rgb), op: opac, edge: p ? hasEdge(p) : false }, l); }, delete: deleteOpen, light: lightbox,
-  locate: () => { const o = get(openId), small = innerWidth <= 820; go('map', small ? null : o.id); requestAnimationFrame(() => requestAnimationFrame(() => locate(o))); },
-  arrangeit: () => { const o = get(openId); go('map', wide() ? o.id : null); setTimeout(() => { const v = TagMap.on && o.t === 'photo' ? TagMap.of(o.id)[0] : o; if (!v) return; MapView.setMode('arrange'); MapView.select(v.id); drawDeck(); MapView.show([v], o.t === 'photo' ? .4 : .7); }, 60); },
-  newset: () => { const o = openId && get(openId); return newSet(o?.tag ? [o.name] : []); }, setedit: () => editSet(openId), settags: () => editSet(MapView.sels[0]), groupsel: () => newSet(parseTags(MapView.sels.map(id => get(id).name).join(','))),
-  picktags: async () => { const o = get(openId), f = await ask('Tags', tagPick('tags', o.tags || [], 'Tags of ' + esc(nameOf(o)))); if (f) await patch(o.id, { tags: pickedTags(f, 'tags') }); },
-  tagsel: () => { MapView.flush(); return tagSel(); },
-  tidytags: async () => { await save([...TagMap.lands(), ...TagMap.sets()].map(o => S.objs.get(o.id)).filter(o => o && !o.del).map(o => ({ ...o, x: null, y: null, r: 0, auto: true }))); await TagMap.settle(); MapView.showAll(); toast('Islands arranged', { undo: true }); },
-  straight: () => { const o = get(openId), a = o.ar || 1, k = Math.sqrt(o.w * o.h / a); patch(o.id, { r: 0, w: k * a, h: k }); },
-  newprop: () => newProp(get(openId).t),
+  about: () => openId === World.id ? DO.close() : go('map', World.id), arrange: arrangeWindow, goin: () => enter(openId), goinsel: () => { const id = MapView.sels[0]; MapView.setMode('explore'); enter(id); },
+  register: () => { const o = plainOf(openId); return registerGround(o, [o.id]); }, regupdate: () => { const o = plainOf(openId); return changeGround(get(o.gid), lookOf(o)); },
+  regpaint: () => { const l = Array.isArray(painting) ? painting : [], p = plainOf(l[0]); return registerGround({ color: rgbToHex(rgb), op: opac, edge: p ? hasEdge(p) : false }, l); }, delete: deleteOpen, light: lightbox,
+  locate: () => locate(openId, true),
+  arrangeit: () => onCanvas(openId, ([v]) => { MapView.setMode('arrange'); MapView.select(v.id); drawDeck(); MapView.show([v], v.ref ? .4 : .7); }, true),
+  picktags: () => pickTags(plainOf(openId)), pickcats: () => pickCats([plainOf(openId)]), tagcat: () => pickTagCat([openId]), parent: () => pickParent(plainOf(openId)), cattags: () => pickCatTags(openId), cover: () => pickCover(openId),
+  tagsel: () => { MapView.flush(); return addTags(selRefs()); }, catsel: () => pickTagCat(MapView.sels), coversel: () => pickCover(MapView.sels[0]),
+  ungroup: async () => { const ids = MapView.sels, w = World.record(); MapView.setMode('explore'); await save([{ ...w, loose: [...new Set([...(w.loose || []), ...ids])] }]); MapView.showAll(); toast('Its pictures stand alone here. The tag stays', { undo: true }); },
+  regroup: async () => { const w = World.record(), at = { ...(w.at || {}) }; for (const id of selRefs()) if (at[id]) delete at[id]; MapView.setMode('explore'); await save([{ ...w, at }]); toast('Back on the shape of its tag', { undo: true }); },
+  ascover: () => save([{ ...plainOf(World.id), cover: openId }]).then(() => toast(`Now the cover of ${World.nameOf(World.id)}`, { undo: true })),
+  asback: () => setBack({ pic: World.record().bg?.pic === openId ? null : openId }).then(() => { panelFor = null; drawPanel(); }),
+  backpic: async () => { const r = await pickPicture('Background picture', World.record().bg?.pic, [...new Set([...[...World.picsIn(World.id)].reverse(), ...[...World.data().pics].reverse()])]); if (r?.ids[0]) await setBack({ pic: r.ids[0] }); buildPaint(); }, backnone: () => setBack({ pic: null }).then(buildPaint),
+  newprop: async () => { const o = plainOf(openId); await propWindow(null, onOf(o)); panelFor = null; drawPanel(); },
   pick: () => { picking = !picking; picked.clear(); drawLibrary(); }, more: () => { limit += 300; drawLibrary(); },
-  tray: () => { trayOpen = !trayOpen; drawDeck(); }, placeall: () => placeHere(live('photo').filter(o => !isPlaced(o)).map(o => o.id)),
   shapes: () => { shapesOpen = !shapesOpen; drawDeck(); },
   paint: () => { if (painting === 'ground') painting = false; else openPaint('ground'); drawDeck(); }, paintclose: () => { painting = false; drawDeck(); },
-  paintreset: async () => { if (get(background())) await removeObjects([background()]); MapView.tryColour(null); readColour(); showPaint(); },
+  paintreset: async () => { await setBack({ color: null }); MapView.tryColour(null); readColour(); showPaint(); },
   colour: () => { openPaint(MapView.sels); drawDeck(); MapView.reveal(); },
-  colourit: () => { const o = get(openId); go('map', wide() ? o.id : null); setTimeout(() => { MapView.hold(o.id); openPaint([o.id]); drawDeck(); MapView.show([o], .8); }, 60); },
-  nameit: async () => {
-    const o = get(MapView.sels[0]); if (o.name) return MapView.holdName(o.id);
-    const f = await ask('Name this place', '<label class="f">Name<input type="text" name="name" required maxlength="80" autocomplete="off"></label>'), name = f?.get('name').trim(); if (name) await patch(o.id, { name, nn: false });
-  }, namereset: () => { const p = get(MapView.sels[0].slice(2)); MapView.hold(p.id); return save([{ ...p, nx: null, ny: null, nk: 1, nr: 0 }]); },
+  colourit: () => onCanvas(openId, ([o]) => { MapView.hold(o.id); openPaint([o.id]); drawDeck(); MapView.show([o], .8); }, true),
+  nameit: () => { const o = get(MapView.sels[0]); return MapView.holdName(o.id); },
+  namereset: () => { const p = plainOf(MapView.sels[0].slice(2)); MapView.hold(p.id); return save([{ ...p, nx: null, ny: null, nk: 1, nr: 0 }]); },
   shapeit: () => editShape(openId), shapesel: () => editShape(MapView.sels[0]),
   done: () => { shapesOpen = false; MapView.setMode('explore'); },
   several: () => MapView.setSeveral(!MapView.several), turnlock: () => MapView.setTurnLock(!MapView.turnLock),
@@ -1029,7 +945,7 @@ const DO = {
   behind: () => { let z = Math.min(...[...liveOn('photo'), ...liveOn('place')].map(q => q.z || 0)); return patchSel(() => ({ z: --z })); },
   delsel: async () => {
     const ids = MapView.sels; if (!ids.length) return;
-    if (ids[0].startsWith('N:')) { const p = get(ids[0].slice(2)); MapView.setMode('explore'); await save([{ ...p, nn: true }]); return toast(`The name of ${nameOf(p)} is hidden`, { undo: true }); }
+    if (ids[0].startsWith('N:')) { const p = plainOf(ids[0].slice(2)); MapView.setMode('explore'); await save([{ ...p, nn: true }]); return toast(`The name of ${p.name || nameOf(p)} is hidden`, { undo: true }); }
     await deleteThings(ids);
   },
   syncnow: () => Sync.run(), disconnect: async () => { if (await ask('Disconnect this device?', '<p>Everything stays here and on GitHub. This device just stops following the other one.</p>', 'Disconnect', { danger: true })) { await Sync.disconnect(); drawData(); } },
@@ -1041,33 +957,35 @@ document.addEventListener('click', e => {
   const b = e.target.closest('button,a'); if (!b) { if (!e.target.closest('.find')) hits.hidden = true; return; }
   const d = b.dataset;
   if (d.do) return DO[d.do]();
-  if (d.mode) { trayOpen = false; shapesOpen = false; if (openId && innerWidth <= 820) go('map'); MapView.setMode(MapView.mode === d.mode && d.mode !== 'explore' ? 'explore' : d.mode); return drawDeck(); }
+  if (d.mode) { shapesOpen = false; if (openId && innerWidth <= 820) go('map'); MapView.setMode(MapView.mode === d.mode && d.mode !== 'explore' ? 'explore' : d.mode); return drawDeck(); }
+  if (d.newkind) { newKind = d.newkind; return drawDeck(); }
+  if (d.world) { onTags = []; return enter(d.world); }
   if (d.restore) return void restoreBin(d.restore).then(() => toast('Restored', { undo: true }));
   if (d.forever) return void deleteForever(d.forever);
-  if (d.setedit) return void editSet(d.setedit);
-  if (d.inset) { const k = S.objs.get(d.inset), key = get(openId).tag; return void save(setChange([[k.id, k.has.includes(key) ? k.has.filter(t => t !== key) : [...k.has, key]]])); }
-  if (d.outof) { const i = d.outof.indexOf('|'), id = d.outof.slice(0, i), key = d.outof.slice(i + 1); return void save(setChange([[id, S.objs.get(id).has.filter(t => t !== key)]])); }
-  if (d.which) { const o = openId && get(openId); location.hash = (d.which === 'tags' ? '#tags' : '#map') + (o && o.t === 'photo' && wide() ? '/' + o.id : ''); return; }
-  if (d.gotag) { const id = d.gotag, pic = wide() && openId ? '/' + openId : ''; location.hash = '#tags' + pic; return void setTimeout(() => MapView.show([get(id)], .8), 80); }
+  if (d.tagcat) return void pickTagCat([d.tagcat]); if (d.cattags) return void pickCatTags(d.cattags); if (d.newin) return void newTag(null, d.newin); if (d.page) return openPage(d.page);
+  if (d.gotag) return locate(d.gotag, false);
   if (d.spot) { MapView.hold(d.spot); return MapView.show([get(d.spot)], .3); }
   if (d.tagfolder != null) { onTags = [d.tagfolder]; limit = 180; return go('library', null, 'all'); }
-  if (isTagSet(d.folder)) onTags = [];
   if (d.tool) return MapView.setTool(d.tool);
   if (d.land) return MapView.mode === 'shape' ? MapView.becomeShape(d.land) : insertShape(d.land);
-  if (d.see) { const o = get(d.see); pin(wide()); MapView.setMode('explore'); go('map', o.id); return void requestAnimationFrame(() => locate(o)); }
+  if (d.see) { if (view === 'map') pin(wide()); MapView.setMode('explore'); return locate(d.see, view === 'map'); }
   if (d.groundEdit) return editGround(d.groundEdit);
   if (d.ground && b.closest('#panel')) return wearGround(d.ground, [openId]);
-  if (d.find) { hits.hidden = true; q.value = ''; const o = get(d.find); if (TagMap.on || isPlaced(o)) { if (innerWidth > 820) openPage(o.id); requestAnimationFrame(() => requestAnimationFrame(() => locate(o))); } else openPage(o.id); return; }
+  if (d.find) { hits.hidden = true; q.value = ''; const o = plainOf(d.find); return o.t === 'cat' ? enter(o.id) : o.t === 'entry' ? (openDbs(o.db), go('db', o.id)) : locate(o.id, true); }
   if (d.go) { if (b.closest('#selbar')) MapView.setMode('explore'); return openPage(d.go); }
-  if (d.folder) { limit = 180; return go('library', null, d.folder); }
-  if (d.drop) return placeHere([d.drop]);
+  if (d.folder) { limit = 180; onTags = []; return go('library', null, d.folder); }
   if (d.copy) { navigator.clipboard?.writeText(d.copy).then(() => toast(`${d.copy} copied`), () => { }); return; }
-  const o = openId && get(openId);
-  if (d.shape) return b.closest('#selbar') ? patchSel(() => ({ shape: d.shape })) : patch(openId, { shape: d.shape });
-  if (!o) return;
+  if (d.db && b.closest('#panel')) return openDbs(d.db);
+  if (d.shape && b.closest('#selbar')) return patchSel(() => ({ shape: d.shape }));
+  const o = openId && plainOf(openId); if (!o) return;
+  if (d.shape) return patch(openId, { shape: d.shape });
   if (d.untag) return patch(o.id, { tags: o.tags.filter((_, i) => i !== +d.untag) });
-  if (d.star) return setProp([o.id], d.star, (o.props || {})[d.star] === +d.n ? '' : +d.n);
-  if (d.editprop) return editProp(d.editprop);
+  if (d.uncat) return patch(o.id, { cats: o.cats.filter(c => c !== d.uncat) });
+  if (d.uncatag) return void save([{ ...World.tagObj(d.uncatag), cat: null, made: true }]);
+  if (d.star) return saveProps([o.id], d.star, (o.props || {})[d.star] === +d.n ? '' : +d.n);
+  if (d.ev) return void editValue([o.id], S.objs.get(d.ev));
+  if (d.unrel) { const [p, id] = d.unrel.split('|'); return saveProps([o.id], p, valueOf(o, S.objs.get(p)).filter(x => x !== id)); }
+  if (d.editprop) { const p = S.objs.get(d.editprop); return void propWindow(p, p.on).then(() => { panelFor = null; drawPanel(); }); }
 });
 addEventListener('keydown', e => { if (e.key === 'Tab') document.body.classList.add('keys'); }, true); // show where the keyboard is only to those who use it
 addEventListener('pointerdown', () => document.body.classList.remove('keys'), true);
@@ -1085,36 +1003,39 @@ addEventListener('keydown', e => {
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && MapView.sels.length) { e.preventDefault(); DO.dup(); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && MapView.sels.length) DO.delsel();
   else if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey && view === 'map') togglePanel();
-  else if (e.key === 'Escape') { if (MapView.mode !== 'explore') { MapView.setMode('explore'); drawDeck(); } else if (openId) DO.close(); }
+  else if (e.key === 'Escape') { if (MapView.mode !== 'explore') { MapView.setMode('explore'); drawDeck(); } else if (openId) DO.close(); else if (view === 'map' && World.id !== ROOT) enter(homeWorld(World.id)); } // one level up
 });
 
 // ---- first visit ----------------------------------------------------------------------
 async function welcome() {
-  const f = await ask('Welcome to your atlas', `<p class="hint" style="margin-bottom:4px">Every picture here is an object with its own ID, its own page and its own place on the map.</p>
-    <div class="start"><button value="island">${swatch({ color: '#d5e39a' })}<span><b>Start with Summer Island</b><small>The map from our first demo: beach, palm grove, lagoon and the rest. You can change all of it.</small></span></button>
-    <button value="empty"><span class="sw" style="--k:var(--soft);--k2:var(--soft)"></span><span><b>Start with an empty map</b><small>Draw your own islands.</small></span></button>
-    <button value="sync"><span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic('cloud')}</span><span><b>I already have an atlas</b><small>Connect this device and bring everything here.</small></span></button></div>`, '', { bare: true });
-  setting.set('started', true);
-  if (!f || f.choice === 'island') { await save(STARTER.filter(o => !S.objs.has(o.id)), { remote: true }); MapView.showAll(true); }
-  else if (f.choice === 'sync') go('data');
+  const f = await ask('Welcome to your atlas', `<p class="hint" style="margin-bottom:4px">Every picture is an object with its own ID, its own page and its own properties. Your categories are portals: go through one and you are on its canvas.</p>
+    <div class="start"><button value="empty">${ic('door-open')}<span><b>Start</b><small>Make your first category, or add pictures.</small></span></button>
+    <button value="sync">${ic('cloud')}<span><b>I already have an atlas</b><small>Connect this device and bring everything here.</small></span></button></div>`, '', { bare: true });
+  setting.set('started', true); if (f?.choice === 'sync') go('data');
 }
 async function fromShare() { // pictures that arrived through Android's Share menu
   const m = /[?&]shared=(\d+)/.exec(location.search); if (!m) return;
   const link = new URLSearchParams(location.search).get('link'); history.replaceState(null, '', location.pathname + '#map');
-  const files = await dbAll('shared'); if (!files.length) return findUrls(link || '').length ? addUrls(findUrls(link).join('\n'), '') : toast('No picture arrived. Save it first, then share it from your gallery.');
-  await dbDo('shared', 'readwrite', s => s.clear()); await addFiles(files, '');
+  const files = await dbAll('shared'); if (!files.length) return findUrls(link || '').length ? addUrls(findUrls(link).join('\n'), null) : toast('No picture arrived. Save it first, then share it from your gallery.');
+  await dbDo('shared', 'readwrite', s => s.clear()); await addFiles(files, null);
 }
+let upgrading = null;
+const bringAlong = async () => { if (upgrading) return; upgrading = upgrade().catch(e => (console.error(e), null)); const r = await upgrading; upgrading = null; return r; };
 
 (async () => {
+  wireDb();
   const dark = matchMedia('(prefers-color-scheme: dark)'), shade = () => { document.documentElement.dataset.dark = dark.matches ? '1' : '0'; MapView.redraw(); }; shade(); dark.onchange = shade;
   try { await loadAll(); } catch (e) { console.error(e); toast('This browser window does not allow storage. Private windows often block it.'); }
-  let q2 = false; onChange(() => { if (q2) return; q2 = true; queueMicrotask(() => { q2 = false; if (openId && !get(openId)) { go(view, null, folder); return; } draw(); }); });
+  const came = await bringAlong();
+  let q2 = false; onChange(info => { if (info.remote) queueMicrotask(bringAlong); if (q2) return; q2 = true; queueMicrotask(() => { q2 = false; if (openId && !plainOf(openId)) { go(view, null, folder); return; } draw(); }); });
   if (location.protocol.startsWith('http') && 'serviceWorker' in navigator) {
     const had = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) toast('A new version is ready', { reload: true }); });
     navigator.serviceWorker.register('sw.js').then(r => addEventListener('visibilitychange', () => { if (!document.hidden) r.update().catch(() => { }); })).catch(e => console.warn(e));
   }
+  if (/^#tags/.test(location.hash)) history.replaceState(null, '', '#map'); // an address from an older version
   announce({ remote: true, ids: [] }); route(); Sync.start(); document.fonts?.load('italic 600 20px Fraunces').then(() => MapView.redraw());
-  if (location.search.includes('shared=')) { if (!live('place').length && !setting.get('started')) { setting.set('started', true); await save(STARTER, { remote: true }); } await fromShare(); }
+  if (location.search.includes('shared=')) { setting.set('started', true); await fromShare(); }
   else if (!setting.get('started') && !S.objs.size) await welcome();
+  else if (came && (came.places || came.sets)) await ask('Your atlas has changed', `<p>Islands are gone from the canvas. Every category is now a portal: tap it and you enter its own canvas.</p><ul class="news">${came.sets ? `<li>${came.sets === 1 ? 'Your set of tags is now a category' : `Your ${came.sets} sets of tags are now categories`}, with ${came.sets === 1 ? 'its' : 'their'} tags inside.</li>` : ''}${came.places ? `<li>${plural(came.places, 'place')} went to the trash. All your pictures are still here, with their tags.</li>` : ''}</ul><div class="btns"><button class="btn pri" value="ok" data-ok>Look at it</button></div>`, '', { bare: true });
 })();

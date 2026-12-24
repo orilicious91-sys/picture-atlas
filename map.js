@@ -1,22 +1,15 @@
 // ---------------------------------------------------------------
-// map.js : draws the map and handles fingers, mouse and keyboard.
-// The map is one <canvas>. View.x, View.y is the point in the middle
+// map.js : draws the canvas you are on and handles fingers, mouse and keyboard.
+// It is one <canvas>. View.x, View.y is the point in the middle
 // of the screen and View.s is the zoom (screen pixels per map unit).
 // ---------------------------------------------------------------
 const TAU = Math.PI * 2;
-const background = () => TagMap.on ? 'S-TAGSB' : BACKGROUND; // the tag map can have its own colour
-const BACKGROUND = 'S-BACKG'; // the object that remembers your background colour, so it syncs too
-
-// A place is one plain colour, chosen by you. OLD_COLOURS only serves places
-// made before version 4, which had a kind of ground instead of a colour.
-const OLD_COLOURS = {'meadow': '#d5e39a', 'sand': '#f8e6b2', 'grove': '#5cb878', 'lagoon': '#46d5d7', 'village': '#f6f8f8', 'rock': '#c0a690', 'flowers': '#f6c4d3', 'snow': '#eaf4fb', 'storm': '#6c6990', 'night': '#24305f', 'ocean': '#2f93bd', 'outline': '#8a99a5'};
-const colourOf = p => isHex(p.color) ? p.color : OLD_COLOURS[p.kind] || '#d5e39a';
-const opacityOf = p => p.op ?? (p.kind === 'outline' ? 0 : 1);
-const hasEdge = p => p.edge ?? p.kind === 'outline';
+const OLD_BACKGROUND = 'S-BACKG'; // before version 12 there was one background for the whole map
+const colourOf = p => isHex(p.color) ? p.color : '#d5e39a', opacityOf = p => p.op ?? 1, hasEdge = p => !!p.edge;
 
 const SHAPES = { rect: 'Rectangle', round: 'Rounded', polaroid: 'Polaroid', circle: 'Circle', arch: 'Arch', heart: 'Heart', star: 'Star', hex: 'Hexagon', diamond: 'Diamond', drop: 'Drop', cloud: 'Cloud', wave: 'Wave' };
 
-// Shapes you can insert as a place, with their proportions (width / height).
+// Shapes you can insert, with their proportions (width / height).
 const LANDS = { rect: ['Rectangle', 1.45], square: ['Square', 1], round: ['Rounded', 1.45], circle: ['Circle', 1], oval: ['Oval', 1.5], triangle: ['Triangle', 1.15], diamond: ['Diamond', 1], hex: ['Hexagon', 1.15], star: ['Star', 1.05], heart: ['Heart', 1.08], drop: ['Drop', .78], cloud: ['Cloud', 1.45], arch: ['Arch', .8], wave: ['Wave', 1.5] };
 
 // The same shape as a line of points instead of a drawing: a stand-in for the
@@ -104,7 +97,7 @@ function loadImg(blob) {
 // ---- the map itself ---------------------------------------------------
 const MapView = (() => {
   const canvas = document.getElementById('map'), c = canvas.getContext('2d');
-  const View = Object.assign({ x: 455, y: 360, s: 1 }, setting.get(TagMap.on ? 'view.tags' : 'view', {}));
+  const View = Object.assign({ x: 455, y: 360, s: 1 }, setting.get('view.' + World.id, {}));
   let W = 0, H = 0, dpr = 1, queued = false, mode = 'explore', drawing = null, tween = 0;
   let sels = [];          // the IDs picked up right now, usually one
   let several = false;    // tapping adds and removes pictures
@@ -118,7 +111,7 @@ const MapView = (() => {
   const look = id => isName(id) ? nameObj(id) : get(id);
   const at = id => temp.get(id) || look(id);
   const all = t => liveOn(t).map(o => temp.get(o.id) || o).filter(isPlaced);
-  const TOP = 114; // the search box and the Places/Tags switch cover this much
+  const TOP = 114; // the search box and the path cover this much
   const S_MIN = .02, S_MAX = 400;
 
   const toScreen = (x, y) => [(x - View.x) * View.s + W / 2, (y - View.y) * View.s + H / 2];
@@ -132,12 +125,17 @@ const MapView = (() => {
 
   // ---- the background: one plain colour, yours ----------------------------
   let tryColour = null; // while the sliders move, before it is saved
-  function ground() {
-    const mine = tryColour || get(background())?.color || get(BACKGROUND)?.color;
+  function ground(saved) {
+    const mine = (!saved && tryColour) || World.record().bg?.color || S.objs.get(OLD_BACKGROUND)?.color;
     return isHex(mine) ? mine : document.documentElement.dataset.dark === '1' ? '#14202b' : '#eef1f4';
   }
   const ink = a => isLight(ground()) ? `rgba(11,42,58,${a})` : `rgba(255,255,255,${a})`; // a line that shows on it
-  function drawBackground() { c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = ground(); c.fillRect(0, 0, canvas.width, canvas.height); }
+  let tryBack = null; // the strength of the background picture while its slider moves
+  function drawBackground() {
+    c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = ground(); c.fillRect(0, 0, canvas.width, canvas.height);
+    const bg = World.record().bg, img = bg?.pic && get(bg.pic) && Pics.pick(bg.pic, 1000); if (!img) return; // a picture behind everything, always filling the screen
+    const k = Math.max(canvas.width / img.width, canvas.height / img.height), w = img.width * k, h = img.height * k; c.globalAlpha = tryBack ?? bg.po ?? 1; c.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h); c.globalAlpha = 1;
+  }
 
   let tryFill = null; // the colour being tried on some places, before it is saved
   function drawPlace(p, objs) {
@@ -146,6 +144,13 @@ const MapView = (() => {
     for (const a of cutters(objs, p).map(a => at(a.id))) { pen(a); coast(a); c.clip(); }
     pen(p); coast(p); c.fillStyle = fill;
     if (op) { c.globalAlpha = op; c.fill(); c.globalAlpha = 1; }
+    if (p.portal && p.cover) { // a portal shows its cover picture, cut to its shape
+      const img = Pics.pick(p.cover, Math.max(p.w, p.h) * View.s * Math.min(dpr, 1.5));
+      if (img) {
+        c.save(); c.clip(); const k = Math.max(p.w / img.width, p.h / img.height), w = img.width * k, h = img.height * k; c.drawImage(img, -w / 2, -h / 2, w, h);
+        if (p.nx == null && !p.nn) { const g = c.createLinearGradient(0, 0, 0, p.h / 2); g.addColorStop(0, 'rgba(6,20,32,0)'); g.addColorStop(1, 'rgba(6,20,32,.62)'); c.fillStyle = g; c.fillRect(-p.w / 2, 0, p.w, p.h / 2); } c.restore();
+      }
+    }
     if (hasEdge(p)) { c.clip(); c.lineJoin = 'round'; c.strokeStyle = rgbToHex(hexToRgb(fill).map(v => v * .72)); c.lineWidth = Math.max(Math.min(p.w, p.h) * .03, 3 / View.s); c.stroke(); }
     c.restore();
   }
@@ -200,8 +205,8 @@ const MapView = (() => {
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
     const used = [], view = Math.min(W, H);
     for (const p of places) {
-      const size = Math.sqrt(p.w * p.h) * View.s, deep = chain(objs, p).length, kids = places.filter(k => k.parent === p.id);
-      const gone = p.set ? [2.2, 3] : kids.length ? [.9, 1.3] : [1.25, 1.9];
+      const size = Math.sqrt(p.w * p.h) * View.s, deep = !p.portal, kids = places.filter(k => k.parent === p.id);
+      const gone = p.portal ? [2.2, 3] : [1.25, 1.9];
       let a = clamp((size - 34) / 20, 0, 1) * (1 - clamp((size / view - gone[0]) / (gone[1] - gone[0]), 0, 1));
       const nid = NAME + p.id, mine = sels.includes(nid), moving = temp.get(nid); if (mine) a = 1; // a name you hold never fades
       if (p.nn || !p.name || a <= .02 || !onScreen(p) || (mode === 'shape' && p.id === shaping.id)) { nameBox.delete(p.id); continue; }
@@ -209,17 +214,18 @@ const MapView = (() => {
       // a name does not show through something lying on top of its place
       if (!mine && places.some((q, j) => j > places.indexOf(p) && opacityOf(q) > .5 && inPlace(objs, q, ...where) && !chain(objs, q).some(u => u.id === p.id))) { nameBox.delete(p.id); continue; }
       const grow = (p.nk || 1) * (moving ? moving.w / moving.w0 : 1), turn = moving ? moving.r : p.nr || 0;
-      const fs = (deep ? clamp(size * .12, 13, 21) : clamp(size * .09, 16, 30)) * grow;
+      let fs = (deep ? clamp(size * .12, 13, 21) : clamp(size * .135, 14, 30)) * grow;
       c.font = `italic 600 ${fs}px Fraunces, Georgia, serif`;
+      const room = p.w * View.s * .9; if (p.portal && c.measureText(p.name).width > room) { fs = Math.max(11, fs * room / c.measureText(p.name).width); c.font = `italic 600 ${fs}px Fraunces, Georgia, serif`; } // a long name stays inside its portal
       const w = c.measureText(p.name).width, n = counts.get(p.id) || 0, box = [x - w / 2 - 6, y - fs * .7, w + 12, fs * (n ? 2.1 : 1.4)];
       if (!mine && p.nx == null && used.some(u => box[0] < u[0] + u[2] && u[0] < box[0] + box[2] && box[1] < u[1] + u[3] && u[1] < box[1] + box[3])) { nameBox.delete(p.id); continue; }
       if (!moving) nameBox.set(p.id, { x: where[0], y: where[1], w: w / View.s, h: fs * 1.2 / View.s, r: turn });
       used.push(box); c.globalAlpha = a;
-      const light = !isLight(opacityOf(p) < .4 ? ground() : tryFill?.ids.has(p.id) ? tryFill.color : colourOf(p));
+      const light = (p.portal && p.cover) || !isLight(opacityOf(p) < .4 ? ground() : tryFill?.ids.has(p.id) ? tryFill.color : colourOf(p));
       c.save(); c.translate(x, y); c.rotate(turn);
       c.strokeStyle = light ? 'rgba(10,16,30,.7)' : 'rgba(255,255,255,.92)'; c.fillStyle = light ? '#fff' : '#0b2a3a';
       c.lineWidth = Math.min(5, fs * .3); c.strokeText(p.name, 0, 0); c.fillText(p.name, 0, 0);
-      if (n && size > 90) { c.font = `600 ${12 * Math.max(1, Math.min(grow, 1.6))}px Figtree, system-ui, sans-serif`; const t = n === 1 ? '1 picture' : n + ' pictures'; c.lineWidth = 4; c.strokeText(t, 0, fs * .95); c.fillText(t, 0, fs * .95); }
+      if (n && size > (p.portal ? 110 : 90)) { c.font = `600 ${12 * Math.max(1, Math.min(grow, 1.6))}px Figtree, system-ui, sans-serif`; const t = n === 1 ? '1 picture' : n + ' pictures'; c.lineWidth = 4; c.strokeText(t, 0, fs * .95); c.fillText(t, 0, fs * .95); }
       c.restore(); c.globalAlpha = 1;
     }
   }
@@ -265,22 +271,15 @@ const MapView = (() => {
     pen(o); coast(o); c.setLineDash([6 / View.s, 5 / View.s]); c.lineWidth = 1.5 / View.s; c.strokeStyle = ink(.8); c.stroke(); c.setLineDash([]);
     if (shaping.at && shaping.tool === 'pull') { c.setTransform(dpr, 0, 0, dpr, 0, 0); c.beginPath(); c.arc(...shaping.at, shaping.reach, 0, TAU); c.strokeStyle = ink(.35); c.lineWidth = 1.5; c.stroke(); c.beginPath(); c.arc(...shaping.at, 6, 0, TAU); c.fillStyle = '#ff6a4d'; c.fill(); }
   }
-  // Save a new outline. What stands on the place does not move; pictures and
-  // places that end up on or off it are told where they now belong.
+  // Save a new outline.
   async function reshape(id, g) {
     const old = get(id); if (!old || !g) return;
     const now = { ...old, ...g };
     if (old.nx != null) { const [lx, ly] = toLocal(g, ...toWorld(old, old.nx * old.w, old.ny * old.h)); now.nx = lx / g.w; now.ny = ly / g.h; } // a name you placed yourself stays there
-    if (old.tag || old.set) { const done = save([now, ...liveOn('place').filter(o => o.parent === id)]); temp.clear(); redraw(); return done; } // on the tag map, the tag decides who belongs
-    const after = new Map(sceneObjs()).set(id, now), out = [now];
-    for (const o of liveOn('place')) if (o.parent === id && inOutline(old, o.x, o.y) && !inOutline(now, o.x, o.y)) { const q = { ...o, parent: old.parent || null }; after.set(o.id, q); out.push(q); }
-    for (const o of liveOn('photo')) if (isPlaced(o) && !o.back) {
-      const was = inOutline(old, o.x, o.y), is = inOutline(now, o.x, o.y); if (was === is && out.length === 1) continue;
-      const p = placeAt(after, o.x, o.y), pid = p ? p.id : null; if ((was || is) && pid !== (o.parent || null)) out.push({ ...o, parent: pid });
-    }
+    const out = [now];
     const done = save(out); temp.clear(); redraw(); await done;
   }
-  const WHY = { short: 'Draw a longer line', apart: 'Your line has to touch the place', inside: 'That is already part of it. Draw past the edge', hole: 'Start and end the cut outside the edge', missed: 'Your line has to cross the place', all: 'That would remove the whole place. Use Delete for that' };
+  const WHY = { short: 'Draw a longer line', apart: 'Your line has to touch the shape', inside: 'That is already part of it. Draw past the edge', hole: 'Start and end the cut outside the edge', missed: 'Your line has to cross the shape', all: 'That would remove the whole shape. Use Delete for that' };
   function strokeDone(line) {
     const o = get(shaping.id), fine = .7 / View.s; if (!o || !line) return;
     if (shaping.tool === 'redraw') { const g = fromStroke(line, fine, o.r || 0); return g ? reshape(o.id, { ...g, cor: false, form: null }) : cb.toast('Draw the whole outline in one closed loop', false); }
@@ -302,6 +301,18 @@ const MapView = (() => {
     return { ...shapeFrom(shapeRing(kind, w, h).map(([a, b]) => toWorld(flat, a, b)), r), cor: true, form: LANDS[kind][0] };
   }
 
+  // the two lines, with their marks, when pictures are spread over two properties
+  function drawAxes(a, words) {
+    c.setTransform(dpr, 0, 0, dpr, 0, 0); const [x0, y0] = toScreen(-50, a.h + 50), [x1, y1] = toScreen(a.w + 50, -50), left = clamp(x0, 14, W - 60), low = clamp(y0, TOP + 40, H - Math.max(110, (cb.deck ? cb.deck() : 0) + 56));
+    if (!words) { c.strokeStyle = ink(.12); c.lineWidth = 1; c.beginPath(); for (const [u] of a.x?.marks || []) { const x = toScreen(u * a.w, 0)[0]; c.moveTo(x, y1); c.lineTo(x, low); } for (const [v] of a.y?.marks || []) { const y = toScreen(0, (1 - v) * a.h)[1]; c.moveTo(left, y); c.lineTo(x1, y); } c.stroke();
+    c.strokeStyle = ink(.7); c.lineWidth = 2; c.beginPath(); if (a.y) { c.moveTo(left, y1); c.lineTo(left, low); } if (a.x) { c.moveTo(left, low); c.lineTo(x1, low); } c.stroke(); return; } // first the lines, and the words on top of the pictures
+    c.textBaseline = 'middle'; c.lineJoin = 'round';
+    const say = (t, x, y, bold) => { c.font = `${bold ? 700 : 600} ${bold ? 15 : 13}px Figtree, system-ui, sans-serif`; c.strokeStyle = ground(); c.lineWidth = 5; c.strokeText(t, x, y); c.fillStyle = ink(bold ? 1 : .8); c.fillText(t, x, y); };
+    let last = -1e9; c.textAlign = 'center'; for (const [u, t] of a.x?.marks || []) { const x = toScreen(u * a.w, 0)[0]; if (x > 10 && x < W - 10 && x - last > 14 + t.length * 7) { say(t, x, low + 15); last = x; } }
+    c.textAlign = 'left'; for (const [v, t] of a.y?.marks || []) { const y = toScreen(0, (1 - v) * a.h)[1]; if (y > TOP && y < low - 8) say(t, left + 7, y); }
+    if (a.y) say(a.y.name + ' ↑', left + 7, Math.max(y1, TOP + 6), true); if (a.x) { c.textAlign = 'right'; say(a.x.name + ' →', Math.min(x1, W - 70), low + 34, true); }
+  }
+
   let shown = [], shownPlaces = [], counts = new Map(), onPlace = new Map(), stale = true;
   const byDepth = objs => (a, b) => chain(objs, a).length - chain(objs, b).length || (a.z || 0) - (b.z || 0) || areaOf(b) - areaOf(a);
   function draw() {
@@ -310,16 +321,16 @@ const MapView = (() => {
     if (stale) { // recount only when something changed
       shownPlaces = liveOn('place').filter(isPlaced).sort(byDepth(objs)).map(o => o.id);
       shown = liveOn('photo').filter(isPlaced).sort((a, b) => (b.back ? 1 : 0) - (a.back ? 1 : 0) || (a.z || 0) - (b.z || 0) || a.up - b.up).map(o => o.id);
-      counts = new Map(); onPlace = new Map(); for (const id of shown) { const o = get(id); if (o.parent && !o.back) { const l = onPlace.get(o.parent) || []; if (l.push(o) <= 60) onPlace.set(o.parent, l); } if (!o.back) for (const p of chain(objs, o)) counts.set(p.id, (counts.get(p.id) || 0) + 1); }
-      if (TagMap.on) for (const p of TagMap.sets()) counts.set(p.id, TagMap.pics(p.id).length); // a picture with two of its tags counts once
+      counts = new Map(liveOn('place').map(p => [p.id, p.count])); onPlace = new Map(); for (const id of shown) { const o = get(id); if (o.parent && !o.back) { const l = onPlace.get(o.parent) || []; if (l.push(o) <= 60) onPlace.set(o.parent, l); } }
       stale = false;
     }
-    drawBackground();
+    drawBackground(); if (World.axes) drawAxes(World.axes);
     const pics = shown.map(at).filter(o => o && onScreen(o)), places = shownPlaces.map(at).filter(Boolean);
     for (const o of pics) if (o.back) drawPhoto(o);
     for (const p of places) if (onScreen(p)) drawPlace(p, objs);
     for (const o of pics) if (!o.back) drawPhoto(o);
     drawLabels(places, objs, counts);
+    if (World.axes) drawAxes(World.axes, true);
     if (drawing?.length) { c.setTransform(dpr, 0, 0, dpr, 0, 0); c.beginPath(); drawing.forEach(p => c.lineTo(...toScreen(...p))); if (act?.kind === 'loop') c.setLineDash([7, 6]); c.fillStyle = mode === 'shape' && shaping.tool === 'cut' ? 'rgba(255,106,77,.35)' : 'rgba(255,255,255,.35)'; c.fill(); c.strokeStyle = '#ff6a4d'; c.lineWidth = 2.5; c.lineCap = 'round'; c.stroke(); c.setLineDash([]); }
     if (mode === 'shape') drawShaping();
     if (mode === 'arrange' && sels.length && !(act && act.kind !== 'pan' && act.kind !== 'zoom' && temp.size)) { // hidden while you are moving something
@@ -330,7 +341,7 @@ const MapView = (() => {
 
   // ---- moving around ---------------------------------------------------
   let saveT;
-  function moved() { clearTimeout(saveT); saveT = setTimeout(() => setting.set(TagMap.on ? 'view.tags' : 'view', { x: View.x, y: View.y, s: View.s }), 400); redraw(); cb.move && cb.move(); }
+  function moved() { clearTimeout(saveT); saveT = setTimeout(() => setting.set('view.' + World.id, { x: View.x, y: View.y, s: View.s }), 400); redraw(); cb.move && cb.move(); }
   function zoomAt(px, py, f) {
     const s = clamp(View.s * f, S_MIN, S_MAX), [mx, my] = toMap(px, py);
     View.x = mx - (px - W / 2) / s; View.y = my - (py - H / 2) / s; View.s = s; moved();
@@ -365,7 +376,7 @@ const MapView = (() => {
     const [, y0, , y1] = box(l), up = (y1 - View.y) * View.s + H / 2 - (H - cb.deck() - 34), room = (y0 - View.y) * View.s + H / 2 - TOP - 8, d = Math.min(up, room);
     if (d > 4) flyTo({ x: View.x, y: View.y + d / View.s, s: View.s });
   }
-  const showAll = quick => { const l = [...liveOn('place'), ...liveOn('photo')].filter(isPlaced); l.length ? show(l, .86, quick) : flyTo({ x: 455, y: 360, s: 1 }, quick); };
+  const showAll = quick => { const a = World.axes; if (a) return show([{ x: a.w / 2, y: a.h / 2, w: a.w + 160, h: a.h + 170, r: 0 }], .98, quick); const l = [...liveOn('place'), ...liveOn('photo')].filter(isPlaced); l.length ? show(l, .86, quick) : flyTo({ x: 0, y: 0, s: 1 }, quick); };
 
   // ---- fingers and mouse -------------------------------------------------
   function hitPhoto(px, py) {
@@ -421,21 +432,12 @@ const MapView = (() => {
       const [lx, ly] = toLocal(p, o.x, o.y); nameBox.set(p.id, { x: o.x, y: o.y, w: o.w, h: o.h, r: o.r });
       return save([{ ...p, nx: lx / p.w, ny: ly / p.h, nk: (p.nk || 1) * o.w / o.w0, nr: o.r }]);
     }
-    const list = [...temp.values()].filter(o => o.id !== GROUP).map(o => ({ ...o, up: undefined })), mapNow = new Map(sceneObjs()), words = new Set(), stay = new Set(); let undoable = true;
-    for (const o of list) mapNow.set(o.id, o);
-    for (const o of list) {
-      if (o.back || !sels.includes(o.id)) continue;
-      if (TagMap.on) {
-        if (o.t === 'place') { const did = o.set ? null : TagMap.join(o, placeAt(mapNow, o.x, o.y, new Set([o.id]))); if (did) { words.add(did.say); if (did.stay) { undoable = false; stay.add(o.id); } } continue; }
-        const said = TagMap.land(o, mapNow.get(o.parent), placeAt(mapNow, o.x, o.y)); if (said) { words.add(said[0]); undoable = said[1]; } continue;
-      }
-      let p = placeAt(mapNow, o.x, o.y, o.t === 'place' ? new Set([o.id, ...descendants(sceneObjs(), o.id).map(k => k.id)]) : null);
-      if (o.t === 'place') while (p && areaOf(p) < areaOf(o)) p = p.parent && mapNow.get(p.parent);
-      const pid = p ? p.id : null;
-      if (pid !== (get(o.id)?.parent || null)) { o.parent = pid; words.add(p ? `Now on ${p.name || p.form || 'a place'}` : 'Not on a place now'); }
-    }
-    const done = save(stay.size ? list.filter(o => !stay.has(o.id) && !stay.has(o.parent)) : list); temp.clear(); redraw(); // the new version is in memory at once
-    if (words.size === 1) cb.toast && cb.toast([...words][0], undoable);
+    const all = [...temp.values()].filter(o => o.id !== GROUP).map(o => ({ ...o, up: undefined })), mapNow = new Map(sceneObjs()); for (const o of all) mapNow.set(o.id, o);
+    const { list, words, undo, after } = World.drop(all, sels, mapNow), done = save(list); temp.clear(); redraw(); // the new version is in memory at once
+    const went = new Map(list.filter(o => o.ref).map(o => [o.id, o.ref + '@' + (o.parent || World.id)])), held = sels.map(id => get(isName(id) ? id.slice(2) : id) ? id : went.get(id)).filter(id => id && get(isName(id) ? id.slice(2) : id)); // on another shape it has another name: keep holding it
+    if (held.join() !== sels.join()) { stale = true; setSels(held); }
+    if (words.length === 1) cb.toast && cb.toast(words[0], undo);
+    if (after.length) cb.dropped && cb.dropped(after);
     cb.live && cb.live();
     await done;
   }
@@ -600,13 +602,13 @@ const MapView = (() => {
     lastTap = { x: px, y: py, t, hit: o?.t === 'photo' };
     if (mode !== 'arrange') return cb.tap && cb.tap(o);
     if (several) { if (o) setSels(sels.includes(o.id) ? sels.filter(i => i !== o.id) : [...sels, o.id]); return; }
-    if (ph && !sels.includes(ph.id) && sels.length && nearSel(px, py)) return setSels([ph.id]); // a picture on the island you hold
+    if (ph && !sels.includes(ph.id) && sels.length && nearSel(px, py)) return setSels([ph.id]); // a picture on the shape you hold
     if (byHold) { if (nearSel(px, py)) return; byHold = false; mode = 'explore'; setSels([]); return !o && cb.tap ? cb.tap(null) : undefined; } // tap elsewhere: done
     setSels(o ? [o.id] : []);
   }
   function hover(px, py) {
     const h = hitHandle(px, py);
-    canvas.style.cursor = mode === 'draw' || (mode === 'shape' && shaping.tool !== 'pull') ? 'crosshair' : h ? (h === 'rot' ? 'grab' : 'pointer') : nearSel(px, py) ? 'move' : hitPhoto(px, py) ? (mode === 'arrange' ? 'move' : 'pointer') : mode === 'arrange' && !byHold ? 'crosshair' : 'grab';
+    canvas.style.cursor = mode === 'draw' || (mode === 'shape' && shaping.tool !== 'pull') ? 'crosshair' : h ? (h === 'rot' ? 'grab' : 'pointer') : nearSel(px, py) ? 'move' : hitPhoto(px, py) || hitPlace(px, py)?.portal ? (mode === 'arrange' ? 'move' : 'pointer') : mode === 'arrange' && !byHold ? 'crosshair' : 'grab';
   }
   canvas.addEventListener('wheel', e => {
     e.preventDefault(); cancelAnimationFrame(tween); const raw = e.deltaY || e.deltaX, d = clamp(e.deltaMode === 1 ? raw * 30 : raw, -240, 240), p = spot(e);
@@ -647,18 +649,18 @@ const MapView = (() => {
       const own = f.t === 'group' ? sels.map(get) : [f], ids = new Set(own.map(o => o.id));
       return save([...own, ...carried(f).filter(o => !ids.has(o.id))].filter(isPlaced).map(o => mirror(f, o, sideways, ids.has(o.id))));
     },
-    // change between the map of places and the map of tags; each remembers where you were
-    setWhich(tags) {
-      this.setMode('explore'); clearTimeout(saveT); cancelAnimationFrame(tween); setting.set(TagMap.on ? 'view.tags' : 'view', { x: View.x, y: View.y, s: View.s });
-      TagMap.on = tags; setting.set('which', tags ? 'tags' : 'places'); stale = true; nameBox.clear(); labelSpot.clear();
-      const v = setting.get(tags ? 'view.tags' : 'view'); if (v) Object.assign(View, v); else showAll(true); redraw();
+    // go to another canvas; each remembers where you were
+    setWorld(id) {
+      this.setMode('explore'); clearTimeout(saveT); cancelAnimationFrame(tween); setting.set('view.' + World.id, { x: View.x, y: View.y, s: View.s });
+      World.enter(id); stale = true; nameBox.clear(); labelSpot.clear(); const v = setting.get('view.' + World.id); v && !World.axes ? Object.assign(View, v) : showAll(true); redraw();
     },
+    refresh() { stale = true; nameBox.clear(); labelSpot.clear(); redraw(); },
     setSeveral(on) { flush(); several = on; cb.select && cb.select(); redraw(); },
     setTurnLock(on) { turnLock = on; setting.set('turnLock', on); cb.select && cb.select(); redraw(); },
     editShape(id) { shaping.id = id; shaping.tool = 'pull'; this.setMode('shape'); show([get(id)], .8); },
     get shaping() { return shaping; }, setTool(t) { shaping.tool = t; cb.select && cb.select(); redraw(); }, setReach(n) { shaping.reach = n; setting.set('reach', n); shaping.at = [W / 2, H * .4]; redraw(); clearTimeout(nudT); nudT = setTimeout(() => { shaping.at = null; redraw(); }, 700); },
     landShape, becomeShape(kind) { const o = get(shaping.id); return o && reshape(o.id, landShape(kind, o)); },
-    ground, tryColour(v) { tryColour = v; redraw(); }, tryFill(v) { tryFill = v; redraw(); },
+    ground, tryColour(v) { tryColour = v; redraw(); }, tryBack(v) { tryBack = v; redraw(); }, tryFill(v) { tryFill = v; redraw(); },
     nudge, flush, reveal, setOpen() { redraw(); },
     measure() { const o = subject(); return o ? { size: Math.round(o.w / refW * 100), angle: ((Math.round((o.r || 0) * 180 / Math.PI) % 360) + 360) % 360 } : null; },
     setSize(pct) { const o = subject(); if (o) { nudge({ k: pct / 100 * refW / o.w }); flush(); } },

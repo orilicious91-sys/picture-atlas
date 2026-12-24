@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Picture atlas</title>
-<meta name="description" content="Your pictures as real objects on a map you can zoom into.">
+<meta name="description" content="Your pictures as real objects, in worlds you can enter.">
 <meta name="theme-color" content="#0a4c74">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
@@ -16,11 +16,12 @@
 <header class="top">
   <h1>Picture atlas</h1>
   <nav aria-label="Main">
-    <a href="#map" data-v="map"><span data-ic="map"></span>Map</a>
+    <a href="#map" data-v="map"><span data-ic="door-open"></span>Worlds</a>
     <a href="#library" data-v="library"><span data-ic="images"></span>Library</a>
-    <button type="button" class="addnav" data-do="add"><span data-ic="plus"></span>Add</button>
     <a href="#taglist" data-v="taglist"><span data-ic="tag"></span>Tags</a>
-    <a href="#data" data-v="data"><span data-ic="settings-2"></span>Sync &amp; data<i class="dot" id="dot" hidden></i></a>
+    <button type="button" class="addnav" data-do="add"><span data-ic="plus"></span>Add</button>
+    <a href="#db" data-v="db"><span data-ic="database"></span>Database</a>
+    <a href="#data" data-v="data"><span data-ic="settings-2"></span><span class="long">Sync &amp; data</span><span class="short">Sync</span><i class="dot" id="dot" hidden></i></a>
   </nav>
   <a class="sync" id="sync" href="#data"></a>
   <button type="button" class="btn hot addtop" data-do="add"><span data-ic="image-plus"></span>Add pictures</button>
@@ -28,42 +29,42 @@
 
 <main>
   <section id="v-map" class="view">
-    <canvas id="map" tabindex="0" role="application" aria-label="Map of your pictures. Drag to move, scroll or pinch to zoom, arrow keys move, plus and minus zoom."></canvas>
+    <canvas id="map" tabindex="0" role="application" aria-label="Canvas with your pictures. Drag to move, scroll or pinch to zoom, arrow keys move, plus and minus zoom."></canvas>
 
     <div class="find">
       <span data-ic="search"></span>
-      <input id="q" type="search" autocomplete="off" placeholder="Search the map" aria-label="Search the map">
+      <input id="q" type="search" autocomplete="off" placeholder="Search everything" aria-label="Search everything">
       <ul id="hits" hidden></ul>
     </div>
 
-    <div class="which" role="group" aria-label="Which map"><button type="button" data-which="places" aria-pressed="true"><span data-ic="map"></span>Places</button><button type="button" data-which="tags" aria-pressed="false"><span data-ic="tag"></span>Tags</button></div>
-    <p class="notags" id="notags" hidden>Every tag becomes an island here. Add a tag to a picture to see its island appear.</p>
+    <nav class="which" id="where" aria-label="Where you are"></nav>
+    <p class="notags" id="notags" hidden></p>
 
     <button type="button" class="pinb" id="pin" data-do="panel" aria-label="Open or close the panel" title="Open or close the panel (I)" aria-pressed="false"><span data-ic="panel-right"></span></button>
 
     <div class="zoom">
       <button type="button" data-do="trash" id="bin" aria-label="Trash" title="Trash: drop things here, or tap to open it"><span data-ic="trash-2"></span></button>
       <button type="button" data-do="undo" id="undo" aria-label="Undo" title="Undo" disabled><span data-ic="undo-2"></span></button>
-      <button type="button" data-do="paint" aria-label="Background colour" title="Background colour"><span data-ic="palette"></span></button>
-      <button type="button" data-do="fit" aria-label="Show the whole map" title="Show the whole map"><span data-ic="maximize"></span></button>
+      <button type="button" data-do="paint" aria-label="Background" title="Background"><span data-ic="palette"></span></button>
+      <button type="button" data-do="fit" aria-label="Show everything" title="Show everything"><span data-ic="maximize"></span></button>
       <button type="button" data-do="zin" aria-label="Zoom in" title="Zoom in"><span data-ic="plus"></span></button>
       <button type="button" data-do="zout" aria-label="Zoom out" title="Zoom out"><span data-ic="minus"></span></button>
     </div>
 
     <div class="deck">
-      <div id="tray" class="tray" hidden></div>
-      <div id="paint" class="paint" role="group" aria-label="Background colour" hidden></div>
+      <div id="paint" class="paint" role="group" aria-label="Colour" hidden></div>
       <div id="selbar" class="selbar" hidden></div>
-      <div class="modes" role="group" aria-label="What touching the map does">
+      <div class="modes" role="group" aria-label="What touching the canvas does">
         <button type="button" data-mode="explore"><span data-ic="hand"></span>Explore</button>
         <button type="button" data-mode="arrange"><span data-ic="move"></span>Select</button>
-        <button type="button" data-mode="draw"><span data-ic="shapes"></span><span id="newlab">New place</span></button>
+        <button type="button" data-mode="draw"><span data-ic="shapes"></span><span id="newlab">New</span></button>
       </div>
     </div>
   </section>
 
   <section id="v-library" class="view" hidden></section>
   <section id="v-taglist" class="view" hidden></section>
+  <section id="v-db" class="view" hidden></section>
   <section id="v-data" class="view" hidden></section>
 
   <aside id="panel" class="panel" hidden aria-label="Object page"></aside>
@@ -80,11 +81,13 @@
 <script src="icons.js"></script>
 <script src="clipping.js"></script>
 <script src="logic.js"></script>
+<script src="formula.js"></script>
 <script src="store.js"></script>
-<script src="starter.js"></script>
-<script src="tags.js"></script>
+<script src="worlds.js"></script>
+<script src="upgrade.js"></script>
 <script src="map.js"></script>
 <script src="sync.js"></script>
+<script src="db.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

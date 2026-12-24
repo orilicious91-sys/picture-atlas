@@ -4,12 +4,12 @@
 //
 // Everything in the atlas is one "object":
 //   a picture  { id:'P-7K3QX', t:'photo', name, parent, x, y, w, h, r, tags, props, ... }
-//   a place    { id:'L-9ABCD', t:'place', name, parent, x, y, w, h, r, pts, color, ... }
-//   a tag island { id:'T-BEACH', t:'tagland', tag, x, y, color, ... }  see tags.js
+//   a category { id:'C-9ABCD', t:'cat', name, parent, color, cover, bg, at, ... }  see worlds.js
+//   a tag      { id:'T-BEACH', t:'tagland', tag, name, cat, color, ... }  see worlds.js
 //   a ground   { id:'G-7K3QX', t:'ground', name, color, op, edge }  a look you registered
-//   a property { id:'F-2MNPQ', t:'prop',  name, type, on, options }
-// "parent" is the ID of the place it sits in. x, y is its centre on
-// the map, w and h its size, r its rotation (in radians).
+//   a property { id:'F-2MNPQ', t:'prop',  name, type, on, options, ... }  see db.js
+//   a database { id:'D-7K3QX', t:'db', name } and its entries { id:'E-…', t:'entry', db, name, props }
+// On a canvas, x, y is the centre, w and h the size, r the rotation (in radians).
 // ---------------------------------------------------------------
 
 const ALPHA = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // no 0/O or 1/I, easy to read aloud
@@ -26,6 +26,10 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fold = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); // "Été" -> "ete"
 const isPlaced = o => o.x != null;
+
+// Two tags may have the same name, one in each category (Summer the season, Summer
+// the surname). The second one carries a hidden mark after its name to tell them apart.
+const MARK = '\u2063', tagName = t => String(t ?? '').split(MARK)[0];
 
 // "beach, golden hour, #Summer" -> ['beach', 'golden hour', 'Summer']
 function parseTags(text) {
@@ -356,20 +360,6 @@ function exifDate(buf) {
   return null;
 }
 
-// ---- looking things up ----------------------------------------------
-function showValue(prop, v) { // a property value as plain text
-  if (v == null || v === '') return '';
-  if (prop.type === 'check') return v ? 'Yes' : '';
-  if (prop.type === 'rating') return '★'.repeat(v);
-  return String(v);
-}
-
-function matches(objs, props, o, words) { // every word must appear somewhere
-  if (!words.length) return true;
-  const hay = fold([o.id, o.name, o.form, o.note, ...(o.tags || []), ...chain(objs, o).map(p => p.name), ...props.map(p => showValue(p, (o.props || {})[p.id]))].join(' '));
-  return words.every(w => hay.includes(w));
-}
-
 const slug = s => fold(s).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'untitled';
 
-if (typeof module !== 'undefined') module.exports = { newId, parseTags, chain, descendants, toLocal, toWorld, smooth, placeAt, freeSpot, openSpots, fromStroke, carry, newer, exifDate, matches, slug, inPlace, areaOf, shardOf, shapeFrom, combine, pullStart, pullTo, ringOf, polyArea, clean, mirror, caught, withoutInner, hexToRgb, rgbToHex, rgbToHsl, hslToRgb };
+if (typeof module !== 'undefined') module.exports = { newId, parseTags, chain, descendants, toLocal, toWorld, smooth, placeAt, freeSpot, openSpots, fromStroke, carry, newer, exifDate, tagName, slug, inPlace, areaOf, shardOf, shapeFrom, combine, pullStart, pullTo, ringOf, polyArea, clean, mirror, caught, withoutInner, hexToRgb, rgbToHex, rgbToHsl, hslToRgb };

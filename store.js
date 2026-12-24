@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------
 // store.js : where everything is kept, on this device.
 // The browser has a small database built in, called IndexedDB.
-//   objs   : one row per object (pictures, places, properties)
+//   objs   : one row per object (pictures, categories, tags, properties)
 //   img    : the picture files, { id, full, thumb }
 //   shared : pictures sent here from Android's Share menu, waiting
 //   meta   : what the sync already knows about GitHub
@@ -41,7 +41,8 @@ const dbDel = (store, ids) => dbDo(store, 'readwrite', s => { for (const i of id
 const S = { objs: new Map(), have: new Set(), undo: [], listeners: [], rev: 0 }; // rev counts changes
 
 const live = t => [...S.objs.values()].filter(o => o.t === t && !o.del);
-const get = id => { if (isTagThing(id)) return TagMap.get(id); const o = S.objs.get(id); return o && !o.del ? o : null; };
+const get = id => { if (isTag(id) || isCat(id) || isVal(id) || isSeen(id)) return World.get(id); // see worlds.js
+  const o = S.objs.get(id); return o && !o.del ? o : null; };
 const propsOf = on => live('prop').filter(p => p.on === on).sort((a, b) => (a.added || 0) - (b.added || 0));
 const onChange = fn => S.listeners.push(fn);
 const announce = info => { S.rev++; S.listeners.forEach(fn => fn(info)); };
@@ -55,7 +56,7 @@ async function loadAll() {
 }
 
 async function save(list, { undo = true, remote = false } = {}) {
-  if (!remote && list.some(o => o.ref || ((o.tag || o.set) && o.t === 'place'))) list = TagMap.real(list); // from the tag map: see tags.js
+  if (!remote && list.some(o => o.ref || o.t === 'place' && World.objs().has(o.id))) list = World.real(list); // from a canvas: see worlds.js
   if (!list.length) return;
   if (!remote) {
     if (undo) { S.undo.push(list.map(o => S.objs.get(o.id) || { id: o.id, t: o.t, del: true, up: 0 })); if (S.undo.length > 60) S.undo.shift(); }
@@ -66,7 +67,7 @@ async function save(list, { undo = true, remote = false } = {}) {
   otherTabs && otherTabs.postMessage({ list });
   await dbPut('objs', list);
 }
-const patch = (id, change, opt) => { const o = get(id); if (o) return save([{ ...o, ...change }], opt); };
+const patch = (id, change, opt) => { const o = plainOf(id); if (o) return save([{ ...o, ...change }], opt); };
 
 async function undoLast() {
   const before = S.undo.pop();
@@ -77,43 +78,30 @@ async function undoLast() {
 // ---- the trash ------------------------------------------------------
 // Deleting marks an object with del:true, which hides it everywhere, and
 // "bin" keeps everything needed to bring it back:
-//   at = when, b = what was deleted together, kids = what stood on it and stayed
+//   at = when, b = what was deleted together, and what it takes to bring it back:
+//   pics = the pictures that had a deleted tag, tags and kids = what was in a deleted category
 // Deleting for ever leaves only a small marker (tomb), so the other device
 // deletes it too.
 const tomb = o => ({ id: o.id, t: o.t, del: true });
 const binned = (o, more = {}) => ({ ...o, del: true, bin: { at: Date.now(), b: o.id + '.' + Date.now(), ...more } });
 const inBin = () => [...S.objs.values()].filter(o => o.del && o.bin);
 
-async function removeObjects(ids) {
-  const out = [], gone = new Set(ids), at = Date.now();
-  for (const id of ids) {
-    const o = get(id);
-    if (!o) continue;
-    if (o.t === 'set') { out.push(tomb(o)); continue; }
-    const head = chain(S.objs, o).find(p => gone.has(p.id)) || o, kids = []; // an island and what goes with it are one thing in the trash
-    // what was inside a deleted place stays where it is, one level up
-    if (o.t === 'place') for (const k of S.objs.values()) if (!k.del && k.parent === id && !gone.has(k.id)) {
-      const up = chain(S.objs, o).reverse().find(p => !gone.has(p.id)), to = up ? up.id : null;
-      kids.push([k.id, to]); out.push({ ...k, parent: to });
-    }
-    out.push(binned(o, { at, b: head.id + '.' + at, ...(kids.length ? { kids } : {}) }));
-  }
-  await save(out);
+async function removeObjects(ids, head) { // head: they go in the trash as one thing
+  const at = Date.now(); await save(ids.map(id => S.objs.get(id)).filter(o => o && !o.del).map(o => binned(o, { at, b: (head || o.id) + '.' + at })));
 }
 
 // bring back everything that was deleted together
 async function restoreBin(b) {
-  const list = inBin().filter(o => o.bin.b === b), back = new Map();
-  for (const { del, bin, ...o } of list) back.set(o.id, o);
-  const lives = id => { const o = back.get(id) || S.objs.get(id); return o && !o.del ? o : null; };
-  for (const o of back.values()) if ((o.t === 'place' || o.t === 'photo') && o.parent && !lives(o.parent)) { // its island is gone: see what is there now
-    const p = o.t === 'photo' && isPlaced(o) ? placeAt(S.objs, o.x, o.y) : null; o.parent = p ? p.id : null;
+  const list = inBin().filter(o => o.bin.b === b), out = new Map(), now = id => out.get(id) || (isTag(id) ? World.tagObj(id) : S.objs.get(id)), lives = id => { const o = now(id); return o && !o.del ? o : null; };
+  const asCat = id => hashId(id, 'C-'); for (const { del, bin, ...o } of list) if (o.t === 'place') { // a place from before version 12 comes back as a category
+    const id = asCat(o.id), k = o.pts ? 190 / Math.max(o.w, o.h) : 1; out.set(id, { id, t: 'cat', name: o.name || o.form || 'Untitled', parent: o.parent && list.some(q => q.id === o.parent) ? asCat(o.parent) : null, color: o.color, op: o.op, edge: o.edge, note: o.note || '', props: o.props || {}, ...(o.pts ? { pts: o.pts, w: o.w * k, h: o.h * k, cor: o.cor, form: o.form } : {}), added: o.added > 1 ? o.added : Date.now() }); out.set(o.id, tomb(o));
+    for (const pic of bin.pics || []) { const q = lives(pic); if (q) out.set(pic, { ...q, cats: [...new Set([...(q.cats || []), id])] }); }
+  } else out.set(o.id, o);
+  for (const { id, t, tag, word, name, bin } of list) {
+    if (t === 'tagland') for (const pic of bin.pics || []) { const o = lives(pic); if (o && !(o.tags || []).some(x => tagKey(x) === tag)) out.set(pic, { ...o, tags: [...(o.tags || []), word || name || tag] }); }
+    if (t === 'cat') { for (const [kid, to] of bin.kids || []) { const k = lives(kid); if (k && (k.parent || null) === to) out.set(kid, { ...k, parent: id }); } for (const [tg, to] of bin.tags || []) { const k = lives(tg); if (k && (k.cat || null) === to) out.set(tg, { ...k, cat: id }); } for (const pic of bin.pics || []) { const o = lives(pic); if (o) out.set(pic, { ...o, cats: [...new Set([...(o.cats || []), id])] }); } }
   }
-  for (const { id, t, tag, name, bin } of list) {
-    for (const [kid, to] of bin.kids || []) { const k = back.get(kid) || get(kid); if (k && (k.parent || null) === to) back.set(kid, { ...k, parent: id }); } // back onto the island, unless you moved it since
-    if (t === 'tagland') for (const pic of bin.pics || []) { const o = back.get(pic) || get(pic); if (o && !(o.tags || []).some(x => tagKey(x) === tag)) back.set(pic, { ...o, tags: [...(o.tags || []), name] }); }
-  }
-  await save([...back.values()]);
+  await save([...out.values()]);
 }
 
 // delete for ever: no undo, and the picture files go too
