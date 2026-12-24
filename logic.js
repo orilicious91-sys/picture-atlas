@@ -142,11 +142,35 @@ function placeAt(objs, x, y, skip) {
 
 const radius = o => Math.hypot(o.w, o.h) / 2;
 
+// does a new w × h picture at x, y touch this one? Turned pictures count with all the room they take
+function touches(o, x, y, w, h) {
+  const c = Math.abs(Math.cos(o.r || 0)), s = Math.abs(Math.sin(o.r || 0));
+  return Math.abs(o.x - x) < (o.w * c + o.h * s + w) * 0.53 && Math.abs(o.y - y) < (o.w * s + o.h * c + h) * 0.53;
+}
+// a big picture used as background is meant to have others on it; a small one is not
+const inTheWay = (o, size) => o.t === 'photo' && !o.del && isPlaced(o) && !(o.back && Math.min(o.w, o.h) > size * 3);
+
+// n free spots on the open map, as near as possible to x, y: never on another picture or on an island
+function openSpots(objs, x, y, size, n) {
+  const pics = [...objs.values()].filter(o => inTheWay(o, size)), cell = size * 1.12, reach = 30 + Math.ceil(Math.sqrt(n)), all = [], out = [];
+  for (let i = -reach; i <= reach; i++) for (let j = -reach; j <= reach; j++) all.push([i, j]);
+  all.sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
+  for (const [i, j] of all) {
+    const px = x + i * cell, py = y + j * cell, e = size / 2;
+    if (pics.some(o => touches(o, px, py, size, size))) continue;
+    if ([[0, 0], [-e, -e], [e, -e], [e, e], [-e, e]].some(([a, b]) => placeAt(objs, px + a, py + b))) continue;
+    out.push([px, py]); if (out.length === n) return out;
+  }
+  while (out.length < n) out.push([x + out.length * size * .2, y + out.length * size * .2]); // no room anywhere near: at least never exactly on top of each other
+  return out;
+}
+
 // Find somewhere free inside a place for a new picture. If the place is
 // full, try smaller and smaller sizes: you can always zoom in further.
 function freeSpot(objs, place, ar, size = 34) {
   const around = [], rp = radius(place);
-  for (const o of objs.values()) if (o.t === 'photo' && !o.del && !o.back && isPlaced(o) && Math.hypot(o.x - place.x, o.y - place.y) < rp + radius(o)) around.push(o);
+  for (const o of objs.values()) if (inTheWay(o, size) && Math.hypot(o.x - place.x, o.y - place.y) < rp + radius(o)) around.push(o);
+  const full = size;
   size = Math.min(size, Math.sqrt(areaOf(place)) / 3);
   for (let k = 0; k < 14; k++, size *= 0.78) {
     const w = ar >= 1 ? size : size * ar, h = ar >= 1 ? size / ar : size;
@@ -156,15 +180,16 @@ function freeSpot(objs, place, ar, size = 34) {
     spots.sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
     for (const [lx, ly] of spots) {
       const [x, y] = toWorld(place, lx, ly);
-      if (around.some(o => Math.abs(o.x - x) < (o.w + w) * 0.53 && Math.abs(o.y - y) < (o.h + h) * 0.53)) continue;
+      if (around.some(o => touches(o, x, y, w, h))) continue;
       const corners = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]];
       if (!corners.every(([a, b]) => inPlace(objs, place, x + a, y + b))) continue;
       const here = placeAt(objs, x, y);
       if (here && here.id === place.id) return { x, y, w, h, r: 0 };
     }
   }
-  const w = ar >= 1 ? size : size * ar; // no room at all: the middle, small
-  return { x: place.x, y: place.y, w, h: w / ar, r: 0 };
+  size = Math.min(full, Math.sqrt(areaOf(place)) / 3) / 2; // no room at all: on top in the middle, big enough to see, each a little further than the last
+  const w = ar >= 1 ? size : size * ar, step = (around.length % 6) * size * .2;
+  return { x: place.x + step, y: place.y + step, w, h: w / ar, r: 0 };
 }
 
 // ---- shaping places ------------------------------------------------
@@ -347,4 +372,4 @@ function matches(objs, props, o, words) { // every word must appear somewhere
 
 const slug = s => fold(s).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'untitled';
 
-if (typeof module !== 'undefined') module.exports = { newId, parseTags, chain, descendants, toLocal, toWorld, smooth, placeAt, freeSpot, fromStroke, carry, newer, exifDate, matches, slug, inPlace, areaOf, shardOf, shapeFrom, combine, pullStart, pullTo, ringOf, polyArea, clean, mirror, caught, withoutInner, hexToRgb, rgbToHex, rgbToHsl, hslToRgb };
+if (typeof module !== 'undefined') module.exports = { newId, parseTags, chain, descendants, toLocal, toWorld, smooth, placeAt, freeSpot, openSpots, fromStroke, carry, newer, exifDate, matches, slug, inPlace, areaOf, shardOf, shapeFrom, combine, pullStart, pullTo, ringOf, polyArea, clean, mirror, caught, withoutInner, hexToRgb, rgbToHex, rgbToHsl, hslToRgb };

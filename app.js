@@ -215,12 +215,12 @@ const mapHash = id => (TagMap.on ? '#tags' : '#map') + (id ? '/' + id : '');
 const go = (v, id, f) => { const h = v === 'map' ? mapHash(id) : '#' + v + (v === 'library' && f && f !== 'all' ? '@' + f : '') + (id ? '/' + id : ''); if (location.hash !== h) location.hash = h; else route(); };
 const openPage = id => go(view === 'data' ? 'map' : view, id, folder);
 function route() {
-  const m = /^#(map|tags|library|data)(?:@([\w-]+))?(?:\/([\w-]+))?/.exec(location.hash) || [0, TagMap.on ? 'tags' : 'map'];
+  const m = /^#(map|tags|library|taglist|data)(?:@([\w-]+))?(?:\/([\w-]+))?/.exec(location.hash) || [0, TagMap.on ? 'tags' : 'map'];
   const v = m[1] === 'tags' ? 'map' : m[1], was = view;
   if (v === 'map' && (m[1] === 'tags') !== TagMap.on) MapView.setWhich(m[1] === 'tags'); view = v; if (v === 'library') folder = m[2] || 'all';
-  openId = m[3] && get(m[3]) ? m[3] : null;
+  openId = m[3] && v !== 'taglist' && get(m[3]) ? m[3] : null;
   document.body.dataset.view = v; if (!wide()) pinned = false; // on a phone the panel covers the map, so moving on closes it
-  for (const n of ['map', 'library', 'data']) $('#v-' + n).hidden = n !== v;
+  for (const n of ['map', 'library', 'taglist', 'data']) $('#v-' + n).hidden = n !== v;
   $$('.top nav a').forEach(a => a.dataset.v === v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   $('.top nav [data-v=map]').href = mapHash(); $('#newlab').textContent = TagMap.on ? 'New tag' : 'New place';
   $$('.which button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.which === 'tags') === TagMap.on));
@@ -229,7 +229,7 @@ function route() {
 }
 addEventListener('hashchange', route);
 function draw() {
-  if (view === 'library') drawLibrary(); if (view === 'data') drawData();
+  if (view === 'library') drawLibrary(); if (view === 'taglist') drawTagList(); if (view === 'data') drawData();
   if (TagMap.on && view === 'map') queueMicrotask(TagMap.settle);
   $('#notags').hidden = !(TagMap.on && !TagMap.lands().length);
   drawPanel(); drawDeck();
@@ -581,7 +581,7 @@ function drawLibrary() {
       <div class="seg" role="group" aria-label="Layout"><button type="button" data-look="grid" aria-pressed="${look === 'grid'}">${ic('layout-grid', 17)}Grid</button><button type="button" data-look="table" aria-pressed="${look === 'table'}">${ic('table-2', 17)}Table</button></div>
       <select id="lsort" aria-label="Sort">${Object.entries({ new: 'Newest first', old: 'Oldest first', name: 'By name', date: 'By date taken' }).map(([k, v]) => `<option value="${k}" ${sort === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
       ${props.length ? `<select id="lfilt" aria-label="Filter by property"><option value="">Any property</option>${fopts}</select>` : ''}</div>
-    ${tags.length ? `<div class="tagrow">${tags.slice(0, 40).map(({ t, n }) => `<button type="button" class="tagb" data-tag="${esc(fold(t))}" aria-pressed="${onTags.includes(fold(t))}">${esc(t)}<small>${n}</small></button>`).join('')}</div>` : ''}
+    ${tags.length ? `<div class="tagrow">${tags.filter(({ t }, i) => i < 40 || onTags.includes(fold(t))).map(({ t, n }) => `<button type="button" class="tagb" data-tag="${esc(fold(t))}" aria-pressed="${onTags.includes(fold(t))}">${esc(t)}<small>${n}</small></button>`).join('')}</div>` : ''}
     ${!list.length ? `<div class="empty">${pics.length ? '<p>Nothing matches here.</p>' : '<p>No pictures yet. Upload some, use a URL, or drop them anywhere in this window.</p>'}${pics.length ? '' : `<button type="button" class="btn hot" data-do="add">${ic('image-plus')}Add pictures</button>`}</div>`
       : look === 'grid' ? `<div class="grid">${shown.map(o => `<button type="button" class="card" data-pic="${o.id}" ${mark(o)}>${thumb(o)}${picking ? `<span class="tick">${ic('check', 17)}</span>` : ''}<b>${esc(nameOf(o))}</b><small>${esc((o.tags || []).join(', ') || where(o))}</small></button>`).join('')}</div>`
       : `<div class="tw"><table><thead><tr><th></th><th>Name</th><th>ID</th><th>Place</th><th>Tags</th><th>Date</th>${props.map(p => `<th>${esc(p.name)}</th>`).join('')}</tr></thead><tbody>${shown.map(o => `<tr data-pic="${o.id}" tabindex="0" ${picking ? `aria-selected="${picked.has(o.id)}"` : mark(o)}><td>${thumb(o)}</td><td><b>${esc(nameOf(o))}</b></td><td>${o.id}</td><td>${esc(where(o))}</td><td>${esc((o.tags || []).join(', '))}</td><td>${o.date ? fmtDate(o.date) : ''}</td>${props.map(p => `<td>${esc(showValue(p, (o.props || {})[p.id]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`}
@@ -591,6 +591,24 @@ function drawLibrary() {
   el.dataset.f = folder; $('.lib', el).scrollTop = top; hydrate(el);
   if (hadFocus) { const q = $('#lq'); q.focus(); q.setSelectionRange(...hadFocus, ...hadFocus); }
 }
+// ---- the list of tags ---------------------------------------------------------
+let tagText = '', tagSort = setting.get('tagsort', 'name');
+function drawTagList() {
+  const el = $('#v-taglist'), old = $('.lib', el), top = old ? old.scrollTop : 0, cur = document.activeElement?.id === 'tq' && document.activeElement.selectionStart;
+  const on = new Map(); for (const p of live('photo')) for (const k of new Set((p.tags || []).map(tagKey))) (on.get(k) || on.set(k, []).get(k)).push(p);
+  const all = TagMap.lands().map(o => ({ o, pics: on.get(o.tag) || [] })), q = fold(tagText.trim());
+  const byName = (a, b) => nameOf(a.o).localeCompare(nameOf(b.o), undefined, { numeric: true }), list = all.filter(({ o }) => fold(nameOf(o)).includes(q)).sort((a, b) => tagSort === 'most' && b.pics.length - a.pics.length || byName(a, b));
+  el.innerHTML = `<div class="lib"><div class="head"><h2>Tags</h2><span class="hint">${all.length ? plural(all.length, 'tag') : ''}</span></div>
+    ${all.length ? `<div class="tools"><input type="search" id="tq" placeholder="Search tags" aria-label="Search tags" value="${esc(tagText)}"><select id="tsort" aria-label="Sort">${Object.entries({ name: 'By name', most: 'Most pictures first' }).map(([k, v]) => `<option value="${k}" ${tagSort === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>` : ''}
+    <ul class="binlist taglist">${list.map(({ o, pics }) => `<li class="binrow"><button type="button" class="tl" data-tagfolder="${esc(o.tag)}">${swatch(o)}<span class="bt"><b>${esc(nameOf(o))}</b><small>${plural(pics.length, 'picture')}</small></span><span class="few" aria-hidden="true">${pics.slice(-4).reverse().map(thumb).join('')}</span></button>
+      <button type="button" class="ib" data-gotag="${o.id}" aria-label="Show ${esc(nameOf(o))} on the map" title="Show its island">${ic('map-pin')}</button></li>`).join('')}</ul>
+    ${all.length && !list.length ? '<div class="empty"><p>No tag matches.</p></div>' : ''}${all.length ? '' : `<div class="empty">${ic('tag', 34)}<p>No tags yet. Add a tag to a picture and it appears here.</p></div>`}</div>`;
+  $('.lib', el).scrollTop = top; hydrate(el);
+  if (cur !== false) { const i = $('#tq'); if (i) { i.focus(); i.setSelectionRange(cur, cur); } }
+}
+$('#v-taglist').addEventListener('input', e => { if (e.target.id === 'tq') { tagText = e.target.value; drawTagList(); } });
+$('#v-taglist').addEventListener('change', e => { if (e.target.id === 'tsort') { setting.set('tagsort', tagSort = e.target.value); drawTagList(); } });
+
 const lib = $('#v-library');
 lib.addEventListener('input', e => { if (e.target.id === 'lq') { text = e.target.value; limit = 180; drawLibrary(); } });
 lib.addEventListener('change', e => {
@@ -767,7 +785,11 @@ const patchSel = fn => { MapView.flush(); return save(MapView.sels.map(get).filt
 async function placeHere(ids) {
   const [x, y] = MapView.center(), p = placeAt(S.objs, x, y);
   if (p) { await moveTo(ids, p.id); toast(`Placed on ${nameOf(p)}`, { undo: true }); }
-  else { const s = 90 / MapView.view.s; await save(ids.map((id, i) => { const o = get(id), a = o.ar || 1, w = a >= 1 ? s : s * a, c = Math.ceil(Math.sqrt(ids.length)); return { ...o, parent: null, x: x + (i % c - (c - 1) / 2) * s * 1.15, y: y + (Math.floor(i / c) - (c - 1) / 2) * s * 1.15, w, h: w / a, r: 0, z: topZ() }; })); toast('Placed on the map', { undo: true }); }
+  else {
+    const s = 90 / MapView.view.s, spots = openSpots(S.objs, x, y, s, ids.length); // next to what is there, never on top of it
+    await save(ids.map((id, i) => { const o = get(id), a = o.ar || 1, w = a >= 1 ? s : s * a; return { ...o, parent: null, x: spots[i][0], y: spots[i][1], w, h: w / a, r: 0, z: topZ() }; })); toast('Placed on the map', { undo: true });
+    const box = $('#map').getBoundingClientRect(); if (ids.map(get).some(o => { const [a, b] = MapView.toScreen(o.x, o.y); return a < 50 || a > box.width - 70 || b < 120 || b > box.height - 190; })) MapView.show([...ids.map(get), { x, y, w: s, h: s, r: 0 }], .5); // bring them all into view
+  }
   if (ids.length === 1) { const o = get(ids[0]); if (Math.max(o.w, o.h) * MapView.view.s < 40) MapView.show([o], .3); }
 }
 // the place an outline lies on, if that one is bigger

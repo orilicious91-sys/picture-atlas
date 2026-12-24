@@ -206,6 +206,10 @@ td .th{width:38px;height:38px}
 .binrow{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
 .binrow .bt{flex:1}.binrow b{display:block;line-height:1.25;overflow-wrap:anywhere}.binrow small{color:var(--mut)}
 .binrow .btn{flex:none}
+#v-taglist{display:grid;grid-template-columns:minmax(0,1fr)}
+.taglist .binrow{gap:4px;padding:4px 0}
+.tl{flex:1;min-width:0;display:flex;align-items:center;gap:12px;border:0;background:none;padding:6px;border-radius:10px;text-align:start}.tl:hover{background:var(--soft)}
+.few{display:flex;gap:4px;flex:none}
 .bulk{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);background:var(--bg);box-shadow:var(--shadow);border-radius:16px;padding:6px;display:flex;gap:6px;align-items:center;z-index:2;max-width:calc(100% - 16px);overflow-x:auto;white-space:nowrap}
 .bulk b{padding:0 10px}
 
@@ -276,3 +280,4 @@ body[data-view=map] .toast{bottom:calc(var(--deck,52px) + 30px)}
   .big img{max-height:52vh}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+@media(max-width:560px){.few .th:nth-child(n+3){display:none}}
