@@ -546,13 +546,13 @@ const MapView = (() => {
         [o.x, o.y] = toWorld(f, hor ? sh : 0, hor ? 0 : sh);
       }
     }
-    preview(o);
+    preview(o); act.bin = act.kind === 'move' && !!cb.overBin && cb.overBin(e);
   });
 
   function lift(e) {
     if (!fingers.delete(e.pointerId)) return;
     clearTimeout(holdT);
-    const a = act;
+    const a = act; if (a?.bin) cb.overBin(null);
     if (fingers.size) { // one finger of two lifted
       if (a?.kind === 'pinch') { drop(); act = { kind: 'none' }; } else if (a?.kind === 'zoom') act = { kind: 'pan' };
       return;
@@ -563,6 +563,7 @@ const MapView = (() => {
     if (a?.kind === 'pull') { act = null; if (!a.ring) return redraw(); return reshape(a.o.id, shapeFrom(a.ring, a.o.r || 0, .5 / View.s)); }
     if (a?.kind === 'loop') { const d = drawing; drawing = null; act = null; redraw(); if (travel >= 5 || a.held) return closeLoop(d); return tap(...spot(e), e.timeStamp); }
     if (mode === 'shape') { act = null; return a?.kind === 'pan' && travel >= 5 ? glide(e.timeStamp) : redraw(); }
+    if (a?.bin) { temp.clear(); act = null; redraw(); return cb.toBin(); } // let go over the trash
     if (travel >= 5) {
       if (temp.size) drop();
       else if (a?.kind === 'pan') glide(e.timeStamp);

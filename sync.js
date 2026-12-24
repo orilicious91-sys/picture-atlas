@@ -77,7 +77,7 @@ const Sync = (() => {
         entries.push({ path, mode: '100644', type: 'blob', content, sha1: await gitSha(content) });
       }
       // files of pictures deleted more than a day ago (so Undo still works today)
-      const gone = [...files.keys()].filter(p => p.startsWith('photos/') && (o => o?.del && Date.now() - o.up > 864e5)(S.objs.get(p.slice(7).split('.')[0])));
+      const gone = [...files.keys()].filter(p => p.startsWith('photos/') && (o => o?.del && !o.bin && Date.now() - o.up > 864e5)(S.objs.get(p.slice(7).split('.')[0])));
       const base = await call('/git/commits/' + commit);
       const tree = await call('/git/trees', { method: 'POST', body: { base_tree: base.tree.sha, tree: [...entries.map(({ sha1, ...e }) => e), ...gone.map(path => ({ path, mode: '100644', type: 'blob', sha: null }))] } });
       const made = await call('/git/commits', { method: 'POST', body: { message: `${out.length} change${out.length > 1 ? 's' : ''}`, tree: tree.sha, parents: [commit] } });
@@ -96,7 +96,7 @@ const Sync = (() => {
   // step 2: picture files, one small step at a time
   const remotePhotos = () => new Map([...files.keys()].filter(p => p.startsWith('photos/')).map(p => [p.slice(7).split('.')[0], p]));
   function todo() {
-    const there = remotePhotos(), pics = live('photo');
+    const there = remotePhotos(), pics = [...S.objs.values()].filter(o => o.t === 'photo' && (!o.del || o.bin)); // the trash travels too
     return { down: pics.filter(o => !S.have.has(o.id) && there.has(o.id)), up: pics.filter(o => S.have.has(o.id) && !there.has(o.id)), there };
   }
   async function oneStep() {

@@ -49,8 +49,8 @@ const announce = info => { S.rev++; S.listeners.forEach(fn => fn(info)); };
 async function loadAll() {
   for (const o of await dbAll('objs')) S.objs.set(o.id, o);
   S.have = new Set(await dbKeys('img'));
-  // files of pictures deleted in an earlier visit can go now
-  const old = [...S.have].filter(id => S.objs.get(id)?.del);
+  // files of pictures deleted for ever can go now; those in the trash stay
+  const old = [...S.have].filter(id => { const o = S.objs.get(id); return o?.del && !o.bin; });
   if (old.length) { await dbDel('img', old); old.forEach(id => S.have.delete(id)); }
 }
 
@@ -74,22 +74,54 @@ async function undoLast() {
   return !!before;
 }
 
-// a deleted object leaves a small marker, so the other device deletes it too
+// ---- the trash ------------------------------------------------------
+// Deleting marks an object with del:true, which hides it everywhere, and
+// "bin" keeps everything needed to bring it back:
+//   at = when, b = what was deleted together, kids = what stood on it and stayed
+// Deleting for ever leaves only a small marker (tomb), so the other device
+// deletes it too.
 const tomb = o => ({ id: o.id, t: o.t, del: true });
+const binned = (o, more = {}) => ({ ...o, del: true, bin: { at: Date.now(), b: o.id + '.' + Date.now(), ...more } });
+const inBin = () => [...S.objs.values()].filter(o => o.del && o.bin);
 
 async function removeObjects(ids) {
-  const out = [], gone = new Set(ids);
+  const out = [], gone = new Set(ids), at = Date.now();
   for (const id of ids) {
     const o = get(id);
     if (!o) continue;
-    out.push(tomb(o));
+    if (o.t === 'set') { out.push(tomb(o)); continue; }
+    const head = chain(S.objs, o).find(p => gone.has(p.id)) || o, kids = []; // an island and what goes with it are one thing in the trash
     // what was inside a deleted place stays where it is, one level up
     if (o.t === 'place') for (const k of S.objs.values()) if (!k.del && k.parent === id && !gone.has(k.id)) {
-      const up = chain(S.objs, o).reverse().find(p => !gone.has(p.id));
-      out.push({ ...k, parent: up ? up.id : null });
+      const up = chain(S.objs, o).reverse().find(p => !gone.has(p.id)), to = up ? up.id : null;
+      kids.push([k.id, to]); out.push({ ...k, parent: to });
     }
+    out.push(binned(o, { at, b: head.id + '.' + at, ...(kids.length ? { kids } : {}) }));
   }
   await save(out);
+}
+
+// bring back everything that was deleted together
+async function restoreBin(b) {
+  const list = inBin().filter(o => o.bin.b === b), back = new Map();
+  for (const { del, bin, ...o } of list) back.set(o.id, o);
+  const lives = id => { const o = back.get(id) || S.objs.get(id); return o && !o.del ? o : null; };
+  for (const o of back.values()) if ((o.t === 'place' || o.t === 'photo') && o.parent && !lives(o.parent)) { // its island is gone: see what is there now
+    const p = o.t === 'photo' && isPlaced(o) ? placeAt(S.objs, o.x, o.y) : null; o.parent = p ? p.id : null;
+  }
+  for (const { id, t, tag, name, bin } of list) {
+    for (const [kid, to] of bin.kids || []) { const k = back.get(kid) || get(kid); if (k && (k.parent || null) === to) back.set(kid, { ...k, parent: id }); } // back onto the island, unless you moved it since
+    if (t === 'tagland') for (const pic of bin.pics || []) { const o = back.get(pic) || get(pic); if (o && !(o.tags || []).some(x => tagKey(x) === tag)) back.set(pic, { ...o, tags: [...(o.tags || []), name] }); }
+  }
+  await save([...back.values()]);
+}
+
+// delete for ever: no undo, and the picture files go too
+async function forget(b) {
+  const list = inBin().filter(o => b == null || o.bin.b === b), ids = new Set(list.map(o => o.id));
+  await save(list.map(tomb), { undo: false });
+  S.undo = S.undo.map(step => step.filter(o => !ids.has(o.id))).filter(step => step.length);
+  await dbDel('img', [...ids]); ids.forEach(id => S.have.delete(id)); return ids;
 }
 
 async function putImage(id, full, thumb) {

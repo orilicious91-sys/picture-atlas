@@ -225,7 +225,7 @@ async function editGround(id) {
   const f = await ask('Change this ground', `<label class="f">Name<input type="text" name="name" required maxlength="40" value="${esc(g.name)}" autocomplete="off"></label><p class="hint">${n ? `On ${plural(n, 'place')} now. A new colour changes ${n === 1 ? 'it' : 'them'} too.` : 'No place uses it now.'}</p>
     <div class="acts"><button class="btn sm" value="colour" formnovalidate>${ic('palette', 17)}Change its colour</button><button class="btn sm warn" value="del" formnovalidate>${ic('trash-2', 17)}Delete</button></div>`);
   if (!f) return;
-  if (f.choice === 'del') { await removeObjects([id]); return toast(`${g.name} deleted. Places keep their colour`, { undo: true }); }
+  if (f.choice === 'del') { await removeObjects([id]); return toast(`${g.name} put in the trash. Places keep their colour`, { undo: true }); }
   const name = f.get('name').trim(); if (name && name !== g.name) await patch(id, { name });
   if (f.choice === 'colour') { if (!wide()) { pin(false); go('map'); } openPaint(id); drawDeck(); }
 }
@@ -380,7 +380,7 @@ async function editProp(id) {
     <p class="hint">Type: ${(TYPES[p.type] || TYPES.text)[0]}. Filled in on ${plural(used, p.on === 'photo' ? 'picture' : 'place')}.</p>
     <div class="acts"><button class="btn sm warn" value="del" formnovalidate>${ic('trash-2', 17)}Delete this property everywhere</button></div>`);
   if (!f) return;
-  if (f.choice === 'del') { await removeObjects([id]); return toast(`${p.name} deleted`, { undo: true }); }
+  if (f.choice === 'del') { await removeObjects([id]); return toast(`${p.name} put in the trash`, { undo: true }); }
   await patch(id, { name: f.get('name').trim() || p.name, ...(p.type === 'choice' ? { options: parseTags(f.get('options')) } : {}) });
 }
 
@@ -394,37 +394,37 @@ async function deleteThings(ids) {
     const p = [...on.values()].filter(o => o.t === 'photo').length, l = on.size - p, list = [p && plural(p, 'picture'), l && plural(l, 'place')].filter(Boolean).join(' and '), it = things.length === 1 ? 'it' : 'them';
     const f = await ask(`Delete ${esc(what)}?`, `<p class="hint">${list} ${on.size === 1 ? 'stands' : 'stand'} on ${it}.</p><div class="start">
       <button value="one">${ic('layout-grid')}<span><b>Delete only ${things.length === 1 ? esc(what) : 'these'}</b><small>${list} ${on.size === 1 ? 'stays' : 'stay'} on the map.</small></span></button>
-      <button value="all">${ic('trash-2')}<span><b>Delete ${it} and everything on ${it}</b><small>${list} will be deleted too.</small></span></button></div>
+      <button value="all">${ic('trash-2')}<span><b>Delete ${it} and everything on ${it}</b><small>${list} will go in the trash too.</small></span></button></div>
       <div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true });
     if (!f) return false; if (f.choice === 'all') all = [...ids, ...on.keys()]; else stay = `. ${list} kept`;
   }
   MapView.setMode('explore'); if (openId && all.includes(openId)) go(view, null, folder);
-  await removeObjects(all); toast(`${what} deleted${stay}`, { undo: true }); return true;
+  await removeObjects(all); toast(`${what} put in the trash${stay}`, { undo: true }); return true;
 }
 const deleteOpen = () => deleteThings([openId]);
 
 // ---- tags as islands ---------------------------------------------------------
-const without = (o, key, id) => { const spots = { ...(o.spots || {}) }; delete spots[id]; return { ...o, tags: (o.tags || []).filter(t => tagKey(t) !== key), spots }; };
+const without = (o, key) => ({ ...o, tags: (o.tags || []).filter(t => tagKey(t) !== key) }); // its spot is remembered, in case the tag comes back
 async function deleteOnTags(ids) {
   const lands = ids.filter(isTagLand).map(get), seen = ids.filter(i => i.includes('@')).map(get), next = new Map(), edit = (id, fn) => next.set(id, fn(next.get(id) || S.objs.get(id)));
   const n = new Set(lands.flatMap(l => TagMap.pics(l.id).map(p => p.id))).size, refs = [...new Set(seen.map(v => v.ref))]; let word;
   if (lands.length) { // an island is a tag: deleting it takes the tag off its pictures
     word = lands.length === 1 ? lands[0].name : plural(lands.length, 'tag');
     if (n && !await ask(`Delete the tag${lands.length > 1 ? 's' : ''} ${esc(lands.map(l => l.name).join(', '))}?`, `<p>${plural(n, 'picture')} will lose ${lands.length > 1 ? 'these tags' : 'this tag'}. The pictures themselves stay in your atlas.</p>`, 'Delete the tag', { danger: true })) return false;
-    for (const l of lands) { for (const p of TagMap.pics(l.id)) edit(p.id, o => without(o, l.tag, l.id)); next.set(l.id, { id: l.id, t: 'tagland', del: true }); }
+    for (const l of lands) { for (const p of TagMap.pics(l.id)) edit(p.id, o => without(o, l.tag)); const st = S.objs.get(l.id); next.set(l.id, binned({ ...(st && !st.del ? st : { id: l.id, t: 'tagland', tag: l.tag, fit: true, auto: true, added: 1 }), name: l.name, color: l.color }, { pics: TagMap.pics(l.id).map(p => p.id) })); }
   }
   if (seen.length) {
     const one = refs.length === 1, names = [...new Set(seen.map(v => get(v.parent).name))].join(', '), what = one ? nameOf(seen[0]) : plural(refs.length, 'picture');
     const f = await ask(`Delete ${esc(what)}?`, `<div class="start">
       <button value="untag">${ic('tag')}<span><b>Only take off the tag ${esc(names)}</b><small>${one ? 'The picture stays' : 'The pictures stay'} everywhere else.</small></span></button>
-      <button value="all">${ic('trash-2')}<span><b>Delete ${one ? 'the picture' : 'the pictures'} from the atlas</b><small>${one ? 'It disappears' : 'They disappear'} from both maps and every tag.</small></span></button></div>
+      <button value="all">${ic('trash-2')}<span><b>Put ${one ? 'the picture' : 'the pictures'} in the trash</b><small>${one ? 'It disappears' : 'They disappear'} from both maps and every tag.</small></span></button></div>
       <div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true });
     if (!f) return false;
-    if (f.choice === 'all') { for (const id of refs) next.set(id, tomb(S.objs.get(id))); word ||= what; }
-    else { for (const v of seen) edit(v.ref, o => without(o, get(v.parent).tag, v.parent)); word ||= `${names} taken off ${what}`; MapView.setMode('explore'); await save([...next.values()]); toast(word, { undo: true }); return true; }
+    if (f.choice === 'all') { for (const id of refs) next.set(id, binned(next.get(id) || S.objs.get(id))); word ||= what; }
+    else { for (const v of seen) edit(v.ref, o => without(o, get(v.parent).tag)); word ||= `${names} taken off ${what}`; MapView.setMode('explore'); await save([...next.values()]); toast(word, { undo: true }); return true; }
   }
   MapView.setMode('explore'); if (next.get(openId)?.del) go(view, null, folder);
-  await save([...next.values()]); toast(`${word} deleted`, { undo: true }); return true;
+  await save([...next.values()]); toast(`${word} put in the trash`, { undo: true }); return true;
 }
 async function renameTag(land, value) { // renaming an island renames the tag on every picture
   const name = parseTags(value)[0], key = name && tagKey(name), id = name && tagId(key); if (!name || name === land.name) { panelFor = null; return drawPanel(); }
@@ -464,9 +464,29 @@ function libraryList() {
   const by = { new: (a, b) => b.added - a.added, old: (a, b) => a.added - b.added, name: (a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }), date: (a, b) => (b.date || '').localeCompare(a.date || '') };
   return l.sort(by[sort] || by.new);
 }
+// ---- the trash ----------------------------------------------------------------
+function trashPage() {
+  const groups = new Map(); for (const o of inBin()) (groups.get(o.bin.b) || groups.set(o.bin.b, []).get(o.bin.b)).push(o);
+  const rows = [...groups].sort((a, b) => b[1][0].bin.at - a[1][0].bin.at), bytes = inBin().reduce((n, o) => n + (o.bytes || 0), 0);
+  const row = ([b, l]) => {
+    const o = l.find(x => b.startsWith(x.id + '.')) || l[0], rest = l.filter(x => x !== o), p = rest.filter(x => x.t === 'photo').length, q = rest.length - p;
+    const what = { photo: 'Picture', place: 'Place', tagland: o.bin.pics?.length ? `Tag, from ${plural(o.bin.pics.length, 'picture')}` : 'Tag', ground: 'Registered ground', prop: 'Property' }[o.t] || '', also = [p && plural(p, 'picture'), q && plural(q, 'place')].filter(Boolean).join(' and ');
+    return `<li class="binrow">${o.t === 'photo' ? thumb(o) : o.t === 'prop' ? `<span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic((TYPES[o.type] || TYPES.text)[1])}</span>` : swatch(o)}
+      <span class="bt"><b>${esc(nameOf(o))}</b><small>${what}${also ? `, with ${also}` : ''}. ${new Date(o.bin.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</small></span>
+      <button type="button" class="btn sm pri" data-restore="${esc(b)}">${ic('undo-2', 17)}Restore</button><button type="button" class="ib" data-forever="${esc(b)}" aria-label="Delete ${esc(nameOf(o))} for ever" title="Delete for ever">${ic('x')}</button></li>`;
+  };
+  return `<nav class="crumbs"><button type="button" data-folder="all">Library</button></nav><div class="head"><h2>Trash</h2><span class="hint">${rows.length ? plural(rows.length, 'thing') + (bytes ? ', ' + size(bytes) : '') : ''}</span>${rows.length ? `<button type="button" class="btn sm warn" data-do="emptybin">${ic('trash-2', 17)}Empty the trash</button>` : ''}</div>
+    ${rows.length ? `<p class="hint">Things stay here until you empty the trash.</p><ul class="binlist">${rows.slice(0, limit).map(row).join('')}</ul>${rows.length > limit ? '<div class="empty"><button type="button" class="btn" data-do="more">Show more</button></div>' : ''}` : `<div class="empty">${ic('trash-2', 34)}<p>The trash is empty.</p></div>`}`;
+}
+async function deleteForever(b) {
+  const l = inBin().filter(o => b == null || o.bin.b === b), o = l.find(x => b && b.startsWith(x.id + '.')) || l[0]; if (!o) return;
+  if (!await ask(b == null ? 'Empty the trash?' : `Delete ${esc(nameOf(o))} for ever?`, `<p>${b == null ? 'Everything in the trash' : l.length > 1 ? 'It and everything that went with it' : 'It'} will be deleted on all your devices. This cannot be undone.</p>`, 'Delete for ever', { danger: true })) return;
+  for (const id of await forget(b)) { urls.delete(id); Pics.drop(id); } toast('Deleted for ever');
+}
+
 function drawLibrary() {
   const el = $('#v-library'), f = get(folder), n = countPics(), pics = live('photo');
-  if (!['all', 'inbox', 'loose', 'untagged'].includes(folder) && !f) folder = 'all';
+  if (!['all', 'inbox', 'loose', 'untagged', 'trash'].includes(folder) && !f) folder = 'all';
   const inbox = pics.filter(o => !isPlaced(o)).length, loose = pics.filter(o => isPlaced(o) && !get(o.parent)).length;
   const title = f ? nameOf(f) : { all: 'All pictures', inbox: 'Inbox', loose: 'Not on a place', untagged: 'Without a tag' }[folder], list = libraryList(), subs = f ? kidsOf(f.id) : folder === 'all' ? kidsOf(null) : [];
   const old = $('.lib', el), top = old && el.dataset.f === folder ? old.scrollTop : 0, hadFocus = document.activeElement?.id === 'lq' && [document.activeElement.selectionStart];
@@ -475,15 +495,16 @@ function drawLibrary() {
   const fopts = props.map(p => { const vals = [...new Set(pics.map(o => (o.props || {})[p.id]).filter(v => v != null).map(String))].sort().slice(0, 40), cur = v => filt?.p === p.id && filt.v === v ? 'selected' : ''; return `<optgroup label="${esc(p.name)}">${p.type === 'check' ? '' : vals.map(v => `<option value="${p.id}|${esc(v)}" ${cur(v)}>${esc(p.type === 'rating' ? '★'.repeat(+v) : v)}</option>`).join('')}<option value="${p.id}|*" ${cur('*')}>${esc(p.name)}: ${p.type === 'check' ? 'yes' : 'filled in'}</option><option value="${p.id}|?" ${cur('?')}>${esc(p.name)}: ${p.type === 'check' ? 'no' : 'empty'}</option></optgroup>`; }).join('');
   const shown = list.slice(0, limit), mark = o => picking ? `aria-pressed="${picked.has(o.id)}"` : openId === o.id ? 'aria-current="true"' : '';
   const where = o => { const p = get(o.parent); return p ? nameOf(p) : isPlaced(o) ? 'Not on a place' : 'Inbox'; };
-  el.innerHTML = `
-  <nav class="side" aria-label="Folders">${sideBtn('all', ic('images'), 'All pictures', pics.length)}${sideBtn('inbox', ic('inbox'), 'Inbox', inbox)}<hr>
-    ${placeTree().map(([p, d]) => sideBtn(p.id, swatch(p), esc(nameOf(p)), n.get(p.id), d)).join('')}${loose ? '<hr>' + sideBtn('loose', ic('map-pin'), 'Not on a place', loose) : ''}</nav>
+  const trash = new Set(inBin().map(o => o.bin.b)).size, side = `<nav class="side" aria-label="Folders">${sideBtn('all', ic('images'), 'All pictures', pics.length)}${sideBtn('inbox', ic('inbox'), 'Inbox', inbox)}<hr>
+    ${placeTree().map(([p, d]) => sideBtn(p.id, swatch(p), esc(nameOf(p)), n.get(p.id), d)).join('')}${loose ? '<hr>' + sideBtn('loose', ic('map-pin'), 'Not on a place', loose) : ''}<hr>${sideBtn('trash', ic('trash-2'), 'Trash', trash)}</nav>`;
+  if (folder === 'trash') { el.innerHTML = side + `<div class="lib">${trashPage()}</div>`; el.dataset.f = folder; $('.lib', el).scrollTop = top; return hydrate(el); }
+  el.innerHTML = `${side}
   <div class="lib">
     ${f || folder !== 'all' ? `<nav class="crumbs"><button type="button" data-folder="all">Library</button>${f ? chain(S.objs, f).map(p => `<span>›</span><button type="button" data-folder="${p.id}">${esc(nameOf(p))}</button>`).join('') : ''}</nav>` : ''}
     <div class="head"><h2>${esc(title)}</h2><span class="hint">${plural(list.length, 'picture')}</span>
       ${f ? `<button type="button" class="btn sm" data-go="${f.id}">Open its page</button>` : ''}
       <button type="button" class="btn sm" data-do="pick" aria-pressed="${picking}">${picking ? 'Done' : 'Select'}</button></div>
-    ${subs.length || (folder === 'all' && inbox) ? `<div class="folders">${folder === 'all' && inbox ? `<button type="button" data-folder="inbox"><span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic('inbox')}</span><span><b>Inbox</b><small>${plural(inbox, 'picture')}</small></span></button>` : ''}${subs.map(p => `<button type="button" data-folder="${p.id}">${swatch(p)}<span><b>${esc(nameOf(p))}</b><small>${plural(n.get(p.id) || 0, 'picture')}</small></span></button>`).join('')}</div>` : ''}
+    ${subs.length || (folder === 'all' && (inbox || trash)) ? `<div class="folders">${folder === 'all' && inbox ? `<button type="button" data-folder="inbox"><span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic('inbox')}</span><span><b>Inbox</b><small>${plural(inbox, 'picture')}</small></span></button>` : ''}${subs.map(p => `<button type="button" data-folder="${p.id}">${swatch(p)}<span><b>${esc(nameOf(p))}</b><small>${plural(n.get(p.id) || 0, 'picture')}</small></span></button>`).join('')}${folder === 'all' && trash ? `<button type="button" data-folder="trash"><span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic('trash-2')}</span><span><b>Trash</b><small>${plural(trash, 'thing')}</small></span></button>` : ''}</div>` : ''}
     <div class="tools"><input type="search" id="lq" placeholder="Search names, tags, notes, properties" aria-label="Search" value="${esc(text)}">
       <div class="seg" role="group" aria-label="Layout"><button type="button" data-look="grid" aria-pressed="${look === 'grid'}">${ic('layout-grid', 17)}Grid</button><button type="button" data-look="table" aria-pressed="${look === 'table'}">${ic('table-2', 17)}Table</button></div>
       <select id="lsort" aria-label="Sort">${Object.entries({ new: 'Newest first', old: 'Oldest first', name: 'By name', date: 'By date taken' }).map(([k, v]) => `<option value="${k}" ${sort === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
@@ -515,7 +536,7 @@ lib.addEventListener('click', async e => {
   if (what === 'all') { const l = libraryList(), every = l.every(o => picked.has(o.id)); l.forEach(o => every ? picked.delete(o.id) : picked.add(o.id)); return drawLibrary(); }
   if (what === 'tag') { const f = await ask(`Tag ${n}`, `<label class="f">Tags to add<input type="text" name="v" list="tags" autocomplete="off"></label>${tagList()}`, 'Add tags'), t = parseTags(f?.get('v')); if (!t.length) return; await save(ids.map(get).map(o => ({ ...o, tags: parseTags([...(o.tags || []), ...t].join(',')) }))); toast(`${n} tagged`, { undo: true }); }
   if (what === 'move') { const f = await ask(`Place ${n}`, `<label class="f">Where<select name="v">${placeOptions('', new Set(), '<option value="">Inbox</option>')}</select></label>`, 'Place them'); if (!f) return; await moveTo(ids, f.get('v') || null); toast(`${n} moved`, { undo: true }); }
-  if (what === 'del') { await removeObjects(ids); picked.clear(); toast(`${n} deleted`, { undo: true }); }
+  if (what === 'del') { await removeObjects(ids); picked.clear(); toast(`${n} put in the trash`, { undo: true }); }
   if (what === 'prop') {
     let ps = propsOf('photo'); if (!ps.length) { if (!await newProp('photo')) return; ps = propsOf('photo'); }
     const a = await ask(`Set a property on ${n}`, `<label class="f">Property<select name="p">${ps.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>`, 'Next'); if (!a) return;
@@ -696,6 +717,12 @@ Object.assign(MapView.on, {
   tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); if (o) openPage(o.ref || o.id); else if (openId) go('map'); },
   select: () => { queueMicrotask(followPick); shapesOpen = false; if (MapView.mode === 'arrange' && MapView.sels.length) setting.set('knowsHold', true); drawDeck(); },
   live: () => { const v = MapView.measure(), a = $('#szv'), b = $('#angv'); if (v && a && b) { a.textContent = v.size + '%'; b.textContent = v.angle + '°'; } },
+  // dragging something over the trash button
+  overBin(e) {
+    const b = $('#bin'), q = b.getBoundingClientRect(), over = !!e && e.clientX > q.left - 8 && e.clientX < q.right + 8 && e.clientY > q.top - 8 && e.clientY < q.bottom + 8;
+    b.classList.toggle('over', over); return over;
+  },
+  toBin: () => DO.delsel(),
   toast: (m, undo = true) => toast(m, { undo }), deck: () => $('.deck').offsetHeight,
   ready: () => { if (!setting.get(TagMap.on ? 'view.tags' : 'view')) MapView.showAll(true); },
   async drawn(s) {
@@ -763,7 +790,7 @@ $('#v-data').addEventListener('submit', async e => {
 });
 
 async function backup() {
-  const pics = live('photo').filter(o => S.have.has(o.id)), parts = [];
+  const pics = [...S.objs.values()].filter(o => o.t === 'photo' && (!o.del || o.bin) && S.have.has(o.id)), parts = [];
   await new Promise(async (ok, no) => {
     const z = new fflate.Zip((err, data, last) => { if (err) return no(err); parts.push(data); if (last) ok(); });
     const add = (name, bytes) => { const f = new fflate.ZipPassThrough(name); z.add(f); f.push(bytes, true); };
@@ -771,7 +798,7 @@ async function backup() {
       add('atlas.json', new TextEncoder().encode(JSON.stringify({ app: 'picture-atlas', version: 1, objects: [...S.objs.values()] }, null, 1)));
       for (const [i, o] of pics.entries()) {
         if (i % 20 === 0) toast(`Packing ${i} of ${pics.length}`);
-        const dir = chain(S.objs, o).map(p => slug(nameOf(p))).join('/') || (isPlaced(o) ? 'not-on-a-place' : 'inbox'), row = await dbGet('img', o.id);
+        const dir = o.del ? 'trash' : chain(S.objs, o).map(p => slug(nameOf(p))).join('/') || (isPlaced(o) ? 'not-on-a-place' : 'inbox'), row = await dbGet('img', o.id);
         add(`pictures/${dir}/${slug(nameOf(o))}_${o.id}.${o.ext || 'jpg'}`, new Uint8Array(await row.full.arrayBuffer()));
       }
       z.end();
@@ -788,7 +815,7 @@ async function restore(file) {
     const fresh = newer(S.objs, data.objects); let n = 0;
     await save(fresh, { remote: true }); // keep their original dates, so the newest version keeps winning
     for (const [path, bytes] of Object.entries(all)) {
-      const m = /_(P-\w{5})\.(\w+)$/.exec(path); if (!m || S.have.has(m[1]) || !get(m[1])) continue;
+      const m = /_(P-\w{5})\.(\w+)$/.exec(path); if (!m || S.have.has(m[1]) || !(o => o && (!o.del || o.bin))(S.objs.get(m[1]))) continue;
       const full = new Blob([bytes], { type: MIME[m[2]] || 'image/jpeg' }); await putImage(m[1], full, (await shrink(full, 360, .8)).blob); n++;
       if (n % 10 === 0) toast(`Restoring ${n} pictures`);
     }
@@ -798,6 +825,7 @@ async function restore(file) {
 
 // ---- one place for all the buttons -------------------------------------------------
 const DO = {
+  trash: () => MapView.mode === 'arrange' && MapView.sels.length ? DO.delsel() : (limit = 180, go('library', null, 'trash')), emptybin: () => deleteForever(null),
   add: () => { const f = $('#files'); f.value = ''; f.click(); },
   undo: async () => { MapView.flush(); $('#toast').hidden = true; if (await undoLast()) toast('Undone'); if (painting) { readColour(); showPaint(); } },
   reload: () => location.reload(), fit: () => MapView.showAll(), zin: () => MapView.zoom(1.7), zout: () => MapView.zoom(1 / 1.7),
@@ -845,6 +873,8 @@ document.addEventListener('click', e => {
   const d = b.dataset;
   if (d.do) return DO[d.do]();
   if (d.mode) { trayOpen = false; shapesOpen = false; if (openId && innerWidth <= 820) go('map'); MapView.setMode(MapView.mode === d.mode && d.mode !== 'explore' ? 'explore' : d.mode); return drawDeck(); }
+  if (d.restore) return void restoreBin(d.restore).then(() => toast('Restored', { undo: true }));
+  if (d.forever) return void deleteForever(d.forever);
   if (d.which) { const o = openId && get(openId); location.hash = (d.which === 'tags' ? '#tags' : '#map') + (o && o.t === 'photo' && wide() ? '/' + o.id : ''); return; }
   if (d.gotag) { const id = d.gotag, pic = wide() && openId ? '/' + openId : ''; location.hash = '#tags' + pic; return void setTimeout(() => MapView.show([get(id)], .8), 80); }
   if (d.spot) { MapView.hold(d.spot); return MapView.show([get(d.spot)], .3); }
