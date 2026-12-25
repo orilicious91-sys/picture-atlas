@@ -172,14 +172,15 @@ const MapView = (() => {
     if (shape === 'polaroid') { frame(0); c.fillStyle = '#fff'; c.fill(); }
     else if (b) { frame(0); c.strokeStyle = '#fff'; c.lineWidth = b * 2; c.stroke(); }
     c.save(); shapePath(c, shape, o.w, o.h); c.clip();
-    const img = Pics.pick(o.ref || o.id, px * Math.min(dpr, 1.5));
+    const film = o.video && cb.film ? cb.film(o.ref || o.id) : null; // it is playing here: draw the moment it is at
+    const img = film || Pics.pick(o.ref || o.id, px * Math.min(dpr, 1.5)), iw = film ? film.videoWidth : img?.width, ih = film ? film.videoHeight : img?.height;
     if (o.fx || o.fy) c.scale(o.fx ? -1 : 1, o.fy ? -1 : 1); // mirrored
     if (img) {
-      if (o.fit === 'crop') { const ia = img.width / img.height, oa = o.w / o.h, w = ia > oa ? o.h * ia : o.w, h = ia > oa ? o.h : o.w / ia; c.drawImage(img, -w / 2, -h / 2, w, h); }
+      if (o.fit === 'crop') { const ia = iw / ih, oa = o.w / o.h, w = ia > oa ? o.h * ia : o.w, h = ia > oa ? o.h : o.w / ia; c.drawImage(img, -w / 2, -h / 2, w, h); }
       else c.drawImage(img, -o.w / 2, -o.h / 2, o.w, o.h);
     } else { c.fillStyle = o.col || '#cfe3ea'; c.fillRect(-o.w / 2, -o.h / 2, o.w, o.h); }
     c.restore();
-    if (o.video && px > 34) { // a video: its first image, with a play sign
+    if (o.video && px > 34 && !(film && !film.paused)) { // a video: its first image, with a play sign
       const r = clamp(m * .17, 7 / View.s, 34 / View.s); pen(o); c.beginPath(); c.arc(0, 0, r, 0, TAU); c.fillStyle = 'rgba(8,18,28,.62)'; c.fill();
       c.beginPath(); c.moveTo(-r * .3, -r * .45); c.lineTo(r * .5, 0); c.lineTo(-r * .3, r * .45); c.closePath(); c.fillStyle = '#fff'; c.fill();
     }

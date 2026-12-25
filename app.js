@@ -354,6 +354,7 @@ const openPage = id => go(view === 'data' ? 'map' : view, id, folder);
 const enter = (world, id, all = false) => { const h = mapHash(id, world, all); if (location.hash !== h) location.hash = h; else route(); };
 function route() {
   const m = /^#(map|library|taglist|db|data)(?:@([\w-]+)(~)?)?(?:\/([\w-]+))?/.exec(location.hash) || [0, 'map'], v = m[1], was = view, world = m[2] || ROOT, all = !!m[3] && World.hasKids(world);
+  if (v !== 'map' || world !== World.id || all !== World.all || (m[4] && (!wide() || m[4] === Film.id))) Film.stop();
   view = v; if (v === 'library') folder = m[2] || 'all';
   if (v === 'map' && (world !== World.id || all !== World.all)) { painting = false; if (was === 'map') arrive(); MapView.setWorld(world, all); }
   openId = m[4] && plainOf(m[4]) ? m[4] : null;
@@ -371,7 +372,7 @@ function draw() {
   }
   $('.top nav [data-v=map]').href = view === 'map' ? '#map' : mapHash(); // pressing it again goes to Home
   if (view === 'library') drawLibrary(); if (view === 'taglist') drawTagList(); if (view === 'db') drawDb(); if (view === 'data') drawData();
-  drawPanel(); drawDeck();
+  Film.check(); drawPanel(); drawDeck();
   $('#undo').disabled = !S.undo.length;
 }
 // going through a portal: fly in, fade, arrive
@@ -490,7 +491,7 @@ const fixed = (icon, name, html) => `<div class="pr"><div class="k">${ic(icon, 1
 const small = (act, icon, name, more = '') => `<button type="button" class="btn sm ${more}" data-do="${act}">${ic(icon, 17)}${name}</button>`;
 
 function drawPanel() {
-  const el = $('#panel'), o = openId && plainOf(openId);
+  const el = $('#panel'), o = openId && plainOf(openId); if (panelFor !== (o && o.id) || !o) hush(); // its page is closed, or shows something else
   $('#pin').setAttribute('aria-pressed', !!(o || pinned));
   if (!o) { if (pinned && view === 'map') return drawOverview(el); el.hidden = true; panelFor = null; return; }
   // never redraw a field somebody is typing in
@@ -544,11 +545,16 @@ function drawPanel() {
   panelFor = o.id; el.scrollTop = top;
 }
 const fitTitle = () => { const t = $('.title'); if (t && !CSS.supports('field-sizing', 'content')) { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; } };
+// No sound from a video you no longer see: its page closed, it went to the trash, or you left the app.
+function hush(end = true) { const v = $('#bigvid'); if (!v) return; v.pause(); if (end) { v.onerror = null; v.removeAttribute('src'); v.load(); v.removeAttribute('id'); } }
+for (const n of ['visibilitychange', 'pagehide', 'freeze']) (n === 'pagehide' ? window : document).addEventListener(n, () => { if (n !== 'visibilitychange' || document.hidden) { hush(false); Film.pause(); } });
 // the video on its page: to play, to fetch, or not reachable
 let filmUrl = null;
+// why a video that is not on this device cannot be fetched right now; empty when it can
+const filmSay = o => !Sync.conf() ? 'This video is not on this device.' : o.vbytes > Sync.LIMIT ? `This video is ${size(o.vbytes)}. Videos over 100 MB stay on the device where you added them.` : !Sync.videoThere(o.id) ? Sync.state.mode === 'offline' ? 'You are offline. The video can be fetched later.' : 'This video is still being sent by your other device.' : Sync.videoComing(o.id) ? `On its way: ${Math.round(100 * Sync.videoDone(o.id))}%` : '';
 function filmBox(o) {
   const still = thumb(o); if (S.have.has(o.id + '/v')) return `<div class="big film"><video id="bigvid" controls playsinline preload="metadata"></video></div>`;
-  const say = !Sync.conf() ? 'This video is not on this device.' : o.vbytes > Sync.LIMIT ? `This video is ${size(o.vbytes)}. Videos over 100 MB stay on the device where you added them.` : !Sync.videoThere(o.id) ? Sync.state.mode === 'offline' ? 'You are offline. The video can be fetched later.' : 'This video is still being sent by your other device.' : Sync.videoComing(o.id) ? `On its way: ${Math.round(100 * Sync.videoDone(o.id))}%` : '';
+  const say = filmSay(o);
   return `<div class="big film">${still}<div class="over">${say ? `<p>${say}</p>` : `<button type="button" class="btn pri" data-do="getfilm">${ic('hard-drive-download')}Get this video, ${size(o.vbytes)}</button>`}</div></div>`;
 }
 async function showFilm(id) {
@@ -745,6 +751,7 @@ lib.addEventListener('click', async e => {
 let shapesOpen = false, newKind = 'cat';
 const kindHere = () => World.id === ROOT ? 'cat' : SYSTEM.has(World.id) || World.all ? 'tag' : newKind;
 function drawDeck() {
+  Film.bar();
   const m = MapView.mode, ids = MapView.sels, o = ids.length === 1 && get(ids[0]), n = ids.length, bar = $('#selbar'), modes = $('.modes');
   $$('button', modes).forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m));
   if (Array.isArray(painting)) { // the colour window follows what is picked up
@@ -886,6 +893,40 @@ const patchSel = fn => { MapView.flush(); return save(MapView.sels.map(get).filt
 const selRefs = () => [...new Set(MapView.sels.map(get).filter(Boolean).map(o => o.ref || o.id))];
 const insertShape = kind => kindHere() === 'cat' ? newCat(undefined, MapView.landShape(kind)) : newTag(MapView.landShape(kind));
 
+// ---- videos that play right on the canvas ---------------------------------------
+// One <video> does the work out of sight; the canvas draws what it shows, in the
+// shape, size and angle of the object. On several tags it plays on all of them.
+const Film = (() => {
+  const v = document.createElement('video'); v.id = 'filmsrc'; v.playsInline = true; v.preload = 'auto'; v.tabIndex = -1; v.setAttribute('aria-hidden', 'true'); document.body.append(v);
+  let id = null, url = null, ready = false, held = false; // held: the finger is on the time line
+  const box = () => $('#film'), here = () => S.have.has(id + '/v'), time = () => `${clock(v.currentTime) || '0:00'} / ${clock(isFinite(v.duration) ? v.duration : plainOf(id)?.dur || 0)}`;
+  const paint = () => { if (!id) return; MapView.redraw(); if (!v.paused) next(); }, next = () => v.requestVideoFrameCallback ? v.requestVideoFrameCallback(paint) : requestAnimationFrame(paint);
+  function stop() { if (!id) return; id = null; ready = false; v.pause(); v.removeAttribute('src'); v.load(); if (url) URL.revokeObjectURL(url); url = null; bar(); MapView.redraw(); }
+  async function play() { if (document.hidden) return bar(); try { await v.play(); } catch (e) { if (e.name !== 'NotAllowedError') return; v.muted = true; await v.play().catch(() => { }); bar(); } } // no sound allowed yet: start without
+  async function load() {
+    const mine = id, row = await dbGet('img', id + '/v'); if (id !== mine || url) return; if (!row) return stop();
+    url = URL.createObjectURL(row.full); v.muted = setting.get('mute', false); v.src = url; bar(); await play();
+  }
+  function start(ref) { stop(); id = ref; bar(); if (here()) return load(); }
+  const toggle = ref => ref !== id ? start(ref) : !here() ? undefined : v.paused ? play() : v.pause();
+  function bar() {
+    const b = box(), o = id && plainOf(id); b.hidden = !o || view !== 'map' || MapView.mode !== 'explore' || !!painting; if (b.hidden) return;
+    const but = (act, icon, name) => `<button type="button" class="ib" data-film="${act}" aria-label="${name}" title="${name}">${ic(icon)}</button>`, end = but('open', 'panel-right', 'Open its page') + but('stop', 'x', 'Close the video'), say = here() ? '' : filmSay(o);
+    b.innerHTML = !here() ? (say ? `<span class="fs">${say}</span>` : `<span class="fs">This video is on your other device.</span><button type="button" class="btn sm pri" data-film="get">${ic('hard-drive-download', 17)}Get it, ${size(o.vbytes)}</button>`) + end
+      : but('play', v.paused ? 'play' : 'pause', v.paused ? 'Play' : 'Pause') + `<input type="range" min="0" max="1000" value="${v.duration ? v.currentTime / v.duration * 1000 : 0}" aria-label="Time"><time>${time()}</time>` + but('sound', v.muted ? 'volume-x' : 'volume-2', v.muted ? 'Sound on' : 'Sound off') + end;
+  }
+  function tick() { const t = $('time', box()), i = $('input', box()); if (!t) return; t.textContent = time(); if (!held && isFinite(v.duration) && v.duration) i.value = v.currentTime / v.duration * 1000; }
+  v.onloadeddata = () => { ready = true; paint(); }; v.onplay = () => { bar(); next(); }; v.onpause = () => { bar(); if (id) MapView.redraw(); }; v.ontimeupdate = tick; v.onseeked = () => { if (id) MapView.redraw(); };
+  v.onended = () => { v.currentTime = 0; }; v.onerror = () => { if (id && url) { toast('This browser cannot play this kind of video'); stop(); } };
+  const act = { play: () => toggle(id), stop, open: () => { const x = id; stop(); openPage(x); }, sound: () => { v.muted = !v.muted; setting.set('mute', v.muted); bar(); }, get: () => { Sync.getVideo(id); bar(); } };
+  return {
+    get id() { return id; }, get el() { return v; }, toggle, stop, bar, pause: () => v.pause(),
+    frame: ref => ref === id && ready && v.videoWidth ? v : null,
+    check() { if (!id) return; if (!plainOf(id) || (view === 'map' && !World.of(id).length)) return stop(); if (here() && !url) load(); else if (!here()) bar(); }, // it arrived, or it was deleted
+    wire() { const b = box(); b.onclick = e => { const x = e.target.closest('[data-film]'); if (x) act[x.dataset.film](); }; b.oninput = e => { if (v.duration) { v.currentTime = e.target.value / 1000 * v.duration; tick(); } }; b.onpointerdown = e => { held = e.target.matches('input'); }; b.onchange = () => { held = false; }; }
+  };
+})();
+
 // Exploring, a tap on a tag (or on a value) brings it to the middle. Once it is
 // there, another tap opens its page.
 let centred = null;
@@ -899,8 +940,9 @@ function centreOn(o) {
 }
 
 Object.assign(MapView.on, {
+  film: ref => Film.frame(ref),
   tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); const on = o?.ref && o.parent && Math.max(o.w, o.h) * MapView.view.s < 24 && get(o.parent); if (on?.group) o = on; // pictures too small to aim at: the tag is meant
-    if (o?.portal) throughPortal(o); else if (o?.group) centreOn(o); else if (o) openPage(o.ref || o.id); else if (openId) go('map'); },
+    if (o?.portal) throughPortal(o); else if (o?.group) centreOn(o); else if (o?.video) Film.toggle(o.ref || o.id); else if (o) openPage(o.ref || o.id); else if (openId) go('map'); },
   select: () => { queueMicrotask(followPick); shapesOpen = false; if (MapView.mode === 'arrange' && MapView.sels.length) setting.set('knowsHold', true); drawDeck(); },
   live: () => { const v = MapView.measure(), a = $('#szv'), b = $('#angv'); if (v && a && b) { a.textContent = v.size + '%'; b.textContent = v.angle + '°'; } },
   // dragging something over the trash button
@@ -940,7 +982,7 @@ addEventListener('beforeinstallprompt', e => { e.preventDefault(); installer = e
 const syncLine = () => { const s = Sync.state; return { off: 'Only on this device', ok: 'Synced ' + new Date(s.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), busy: s.left ? `${s.text}, ${s.left} left` : 'Syncing…', offline: 'Offline. Changes are kept and sent later', wait: s.text, error: s.text }[s.mode]; };
 Sync.onstate = s => {
   const el = $('#sync'); el.innerHTML = ic(s.mode === 'off' || s.mode === 'offline' ? 'cloud-off' : 'cloud', 17) + `<span>${esc(s.mode === 'error' ? 'Sync needs you' : syncLine())}</span>`; el.classList.toggle('bad', s.mode === 'error');
-  $('#dot').hidden = s.mode !== 'error'; if (openId && S.objs.get(openId)?.video && !S.have.has(openId + '/v')) drawPanel(); // whether it can be fetched may have changed
+  $('#dot').hidden = s.mode !== 'error'; if (openId && S.objs.get(openId)?.video && !S.have.has(openId + '/v')) drawPanel(); if (Film.id && !S.have.has(Film.id + '/v')) Film.bar(); // whether it can be fetched may have changed
   const st = $('#syncstate'); if (st) { st.innerHTML = esc(syncLine()) + (s.left ? `<div class="bar"><i style="width:${Math.round(100 - 100 * s.left / s.total)}%"></i></div>` : ''); st.classList.toggle('bad', s.mode === 'error'); }
 };
 async function drawData() {
@@ -1125,7 +1167,8 @@ addEventListener('keydown', e => {
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && MapView.sels.length) { e.preventDefault(); DO.dup(); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && MapView.sels.length) DO.delsel();
   else if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey && view === 'map') togglePanel();
-  else if (e.key === 'Escape') { if (MapView.mode !== 'explore') { MapView.setMode('explore'); drawDeck(); } else if (openId) DO.close(); else if (view === 'map' && World.id !== ROOT) World.all ? enter(World.id) : enter(homeWorld(World.id)); } // one level up
+  else if (e.key === ' ' && Film.id && view === 'map' && !e.target.closest?.('button,a')) { e.preventDefault(); Film.toggle(Film.id); }
+  else if (e.key === 'Escape') { if (Film.id && MapView.mode === 'explore') Film.stop(); else if (MapView.mode !== 'explore') { MapView.setMode('explore'); drawDeck(); } else if (openId) DO.close(); else if (view === 'map' && World.id !== ROOT) World.all ? enter(World.id) : enter(homeWorld(World.id)); } // one level up
 });
 
 // ---- first visit ----------------------------------------------------------------------
@@ -1145,7 +1188,7 @@ let upgrading = null;
 const bringAlong = async () => { if (upgrading) return; upgrading = upgrade().catch(e => (console.error(e), null)); const r = await upgrading; upgrading = null; return r; };
 
 (async () => {
-  wireDb();
+  wireDb(); Film.wire();
   const dark = matchMedia('(prefers-color-scheme: dark)'), shade = () => { document.documentElement.dataset.dark = dark.matches ? '1' : '0'; MapView.redraw(); }; shade(); dark.onchange = shade;
   try { await loadAll(); } catch (e) { console.error(e); toast('This browser window does not allow storage. Private windows often block it.'); }
   const came = await bringAlong();
