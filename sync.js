@@ -3,6 +3,7 @@
 // repository that only you can open.
 //   data/*.json : the objects, spread over a few small files
 //   photos/     : one file per picture, named after its ID
+//   videos/     : a folder per video, cut in parts of 8 MB: 01of03, 02of03…
 // Object changes go first (they are tiny), picture files follow.
 // ---------------------------------------------------------------
 const Sync = (() => {
@@ -55,7 +56,7 @@ const Sync = (() => {
         ref = await call('/git/ref/heads/' + encodeURIComponent(branch));
       }
       const commit = ref.object.sha;
-      if (commit !== known.commit) {
+      if (commit !== known.commit || !files.size) { // after a restart the list of files has to be read again
         const tree = await call('/git/trees/' + commit + '?recursive=1');
         files = new Map(tree.tree.filter(f => f.type === 'blob').map(f => [f.path, f.sha]));
         const fresh = [];
@@ -77,7 +78,7 @@ const Sync = (() => {
         entries.push({ path, mode: '100644', type: 'blob', content, sha1: await gitSha(content) });
       }
       // files of pictures deleted more than a day ago (so Undo still works today)
-      const gone = [...files.keys()].filter(p => p.startsWith('photos/') && (o => o?.del && !o.bin && Date.now() - o.up > 864e5)(S.objs.get(p.slice(7).split('.')[0])));
+      const gone = [...files.keys()].filter(p => /^(photos|videos)\//.test(p) && (o => o?.del && !o.bin && Date.now() - o.up > 864e5)(S.objs.get(p.slice(7).split(/[./]/)[0])));
       const base = await call('/git/commits/' + commit);
       const tree = await call('/git/trees', { method: 'POST', body: { base_tree: base.tree.sha, tree: [...entries.map(({ sha1, ...e }) => e), ...gone.map(path => ({ path, mode: '100644', type: 'blob', sha: null }))] } });
       const made = await call('/git/commits', { method: 'POST', body: { message: `${out.length} change${out.length > 1 ? 's' : ''}`, tree: tree.sha, parents: [commit] } });
@@ -96,13 +97,40 @@ const Sync = (() => {
   // step 2: picture files, one small step at a time
   const remotePhotos = () => new Map([...files.keys()].filter(p => p.startsWith('photos/')).map(p => [p.slice(7).split('.')[0], p]));
   function todo() {
-    const there = remotePhotos(), pics = [...S.objs.values()].filter(o => o.t === 'photo' && (!o.del || o.bin)); // the trash travels too
+    const there = remotePhotos(), pics = [...S.objs.values()].filter(o => (o.t === 'photo' || o.t === 'asset') && (!o.del || o.bin)); // the trash travels too
     return { down: pics.filter(o => !S.have.has(o.id) && there.has(o.id)), up: pics.filter(o => S.have.has(o.id) && !there.has(o.id)), there };
+  }
+  // videos, after all the pictures
+  const PART = 8e6, LIMIT = 1e8, wanted = new Set(), got = new Map(); // got: the parts that already arrived
+  function partsOf(id) { const l = [...files.keys()].filter(p => p.startsWith(`videos/${id}/`)).sort(), n = +(/of(\d+)$/.exec(l[0] || '')?.[1] || 0); return { l, n, whole: n > 0 && l.length === n }; }
+  function videoTodo() {
+    const auto = setting.get('vauto', false), down = [], up = [];
+    for (const o of S.objs.values()) if (o.video && (!o.del || o.bin)) {
+      const here = S.have.has(o.id + '/v'), p = partsOf(o.id);
+      if (here && o.vbytes <= LIMIT && !p.whole) { const n = Math.ceil(o.vbytes / PART), pad = i => String(i).padStart(2, '0'); for (let i = 1; i <= n; i++) { const path = `videos/${o.id}/${pad(i)}of${pad(n)}`; if (!files.has(path)) up.push({ o, i, path }); } }
+      if (!here && p.whole && (auto || wanted.has(o.id))) p.l.slice(got.get(o.id)?.length || 0).forEach(path => down.push({ o, path }));
+    }
+    return { down, up };
+  }
+  async function videoStep() {
+    const { down, up } = videoTodo(), left = down.length + up.length; if (!left) return false;
+    state.total = Math.max(state.total, left); const o = (down[0] || up[0]).o;
+    say('busy', down.length ? 'Getting videos' : 'Sending videos', { left, total: state.total });
+    if (down.length) {
+      const r = await call('/git/blobs/' + files.get(down[0].path), { raw: true }), l = got.get(o.id) || []; l.push(new Blob([await r.arrayBuffer()])); got.set(o.id, l);
+      if (l.length === partsOf(o.id).n) { await putVideo(o.id, new Blob(l, { type: MIME[o.vext] || 'video/mp4' })); got.delete(o.id); wanted.delete(o.id); }
+      announce({ remote: true, ids: [o.id], image: true }); return true;
+    }
+    const gap = 1100 - (Date.now() - lastUpload); if (gap > 0) await wait(gap);
+    const { i, path } = up[0], row = await dbGet('img', o.id + '/v'); lastUpload = Date.now();
+    const r = await call('/contents/' + path, { method: 'PUT', body: { message: `Add ${o.id}, part ${i}`, content: await toB64(row.full.slice((i - 1) * PART, i * PART)), branch }, ok: [409, 422] });
+    if (r.status === 409) { await wait(800); return true; }
+    files.set(path, r.content ? r.content.sha : 'there'); return true;
   }
   async function oneStep() {
     const { down, up, there } = todo();
     const left = down.length + up.length;
-    if (!left) return false;
+    if (!left) return videoStep();
     state.total = Math.max(state.total, left);
     say('busy', down.length ? 'Getting pictures' : 'Sending pictures', { left, total: state.total });
     if (down.length) {
@@ -152,7 +180,9 @@ const Sync = (() => {
   addEventListener('visibilitychange', () => { if (conf()) run(); }); // send before leaving, look when coming back
 
   return {
-    state, run, conf, onstate: null,
+    state, run, conf, onstate: null, LIMIT,
+    // a video that is not on this device yet: can it be fetched, and is it on its way?
+    videoThere: id => partsOf(id).whole, videoComing: id => wanted.has(id) || setting.get('vauto', false), videoDone: id => { const p = partsOf(id); return p.n ? (got.get(id)?.length || 0) / p.n : 0; }, getVideo(id) { wanted.add(id); return run(); },
     async start() { known = (await dbDo('meta', 'readonly', s => s.get('sync'))) || known; run(); },
     async connect(repo, token) {
       repo = repo.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/(\.git)?\/*$/, '');

@@ -5,7 +5,12 @@
 // ---------------------------------------------------------------
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const swatch = p => { const k = hueOf(p); return `<span class="sw" style="--k:${k}${Math.round(opacityOf(p) * 255).toString(16).padStart(2, '0')};--k2:${k}"></span>`; };
+const swatch = p => { const k = hueOf(p); return `<span class="sw${isLight(k) ? '' : ' lt'}" style="--k:${k}${Math.round(opacityOf(p) * 255).toString(16).padStart(2, '0')};--k2:${k}">${p.icon ? mark(p.icon, 20) : ''}</span>`; };
+// the icon in front of a name: an emoji, or 'i:sun' for a drawn icon (see symbols.js)
+const mark = (v, size = 18) => !v ? '' : v.startsWith('i:') ? `<svg class="ic mk" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SYMBOLS[v.slice(2)] || ''}</svg>` : `<span class="em mk" style="font-size:${Math.round(size * .92)}px" aria-hidden="true">${esc(v)}</span>`;
+const named = (o, size) => (o.icon ? mark(o.icon, size) + ' ' : '') + esc(nameOf(o)); // icon and name
+const PLAY = `<span class="play">${ic('play', 18)}</span>`;
+const clock = s => s > 0 ? `${s >= 3600 ? Math.floor(s / 3600) + ':' : ''}${s >= 3600 ? String(Math.floor(s / 60) % 60).padStart(2, '0') : Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '';
 const fmtDate = d => { const [y, m, n] = d.split('-').map(Number); return new Date(y, m - 1, n).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); };
 const size = b => b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
 $$('[data-ic]').forEach(e => { e.innerHTML = ic(e.dataset.ic); });
@@ -46,12 +51,13 @@ const hydrate = root => $$('[data-th]', root).forEach(i => seen.observe(i));
 
 // ---- categories and tags in lists -------------------------------------------
 const hueOf = o => isHex(o.color) ? o.color : o.id === NONE ? '#93a4b1' : World.first(o.id);
-const coverOf = c => c.cover === 'none' ? null : S.objs.get(c.cover)?.t === 'photo' && !S.objs.get(c.cover).del ? S.objs.get(c.cover) : World.picsIn(c.id).at(-1) || null;
-const face = o => o.t === 'photo' ? thumb(o) : o.t === 'cat' && !o.del && coverOf(o) ? thumb(coverOf(o)) : o.t === 'entry' ? `<span class="ini" style="--k:${World.first(o.id)}">${esc([...nameOf(o)][0] || '?')}</span>` : swatch(o);
+const coverOf = c => c.cover === 'none' ? null : ['photo', 'asset'].includes(S.objs.get(c.cover)?.t) && !S.objs.get(c.cover).del ? S.objs.get(c.cover) : World.picsIn(c.id).at(-1) || null;
+const face = o => o.t === 'photo' || o.t === 'asset' ? thumb(o) : o.t === 'cat' && !o.del && coverOf(o) ? thumb(coverOf(o)) : o.t === 'entry' ? `<span class="ini" style="--k:${World.first(o.id)}">${esc([...nameOf(o)][0] || '?')}</span>` : swatch(o);
+const faceName = o => o.t === 'cat' && o.icon && coverOf(o) ? named(o) : esc(nameOf(o)); // next to face(): the icon is not said twice
 const realCat = id => isCat(id) && !SYSTEM.has(id) && !!plainOf(id);
 function catTree(id = null, d = 0, out = []) { for (const c of World.kidsOf(id)) { out.push([c, d]); catTree(c.id, d + 1, out); } return out; }
 const pathName = id => World.path(id).map(c => c.name).join(' › ') || World.nameOf(id);
-const catOptions = (now, none = 'No category', skip = new Set()) => `<option value="">${none}</option>` + catTree().filter(([c]) => !skip.has(c.id)).map(([c, d]) => `<option value="${c.id}" ${c.id === now ? 'selected' : ''}>${'\u2003'.repeat(d)}${esc(c.name)}</option>`).join('');
+const catOptions = (now, none = 'No category', skip = new Set()) => `<option value="">${none}</option>` + catTree().filter(([c]) => !skip.has(c.id)).map(([c, d]) => `<option value="${c.id}" ${c.id === now ? 'selected' : ''}>${'\u2003'.repeat(d)}${c.icon && !c.icon.startsWith('i:') ? c.icon + ' ' : ''}${esc(c.name)}</option>`).join('');
 const catItems = (skip = new Set()) => catTree().filter(([c]) => !skip.has(c.id)).map(([c, d]) => ({ id: c.id, name: c.name, d, icon: mini({ ...c, color: hueOf(c) }) }));
 // a window with a few big buttons; gives back the one you chose
 async function choose(title, options, hint = '') { const f = await ask(title, `${hint ? `<p class="hint">${hint}</p>` : ''}<div class="start">${options.filter(Boolean).map(([v, i, b, s]) => `<button value="${v}">${ic(i)}<span><b>${b}</b>${s ? `<small>${s}</small>` : ''}</span></button>`).join('')}</div><div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true }); return f?.choice || null; }
@@ -68,7 +74,7 @@ function wordFor(name) { // the tag you mean when you type this name
 }
 function pickList(chosen, typed) {
   const q = fold(typed.trim()), on = new Set(chosen.map(tagKey)), all = World.tags().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-  const chip = (w, n) => `<button type="button" class="tagb" data-pickt="${esc(w)}" aria-pressed="${on.has(tagKey(w))}">${esc(n)}</button>`, group = (title, list, whole) => list.length ? `<div class="pg"><h4>${title}${whole && !q ? `<button type="button" data-pickset>${list.every(([w]) => on.has(tagKey(w))) ? 'None' : 'All'}</button>` : ''}</h4><div class="chips">${list.map(([w, n]) => chip(w, n)).join('')}</div></div>` : '';
+  const chip = (w, n) => `<button type="button" class="tagb" data-pickt="${esc(w)}" aria-pressed="${on.has(tagKey(w))}">${mark(World.tag(tagKey(w))?.icon)}${esc(n)}</button>`, group = (title, list, whole) => list.length ? `<div class="pg"><h4>${title}${whole && !q ? `<button type="button" data-pickset>${list.every(([w]) => on.has(tagKey(w))) ? 'None' : 'All'}</button>` : ''}</h4><div class="chips">${list.map(([w, n]) => chip(w, n)).join('')}</div></div>` : '';
   const fits = t => fold(t.name).includes(q), pair = t => [t.word, t.name], fresh = chosen.filter(w => !World.tag(tagKey(w))).map(w => [w, tagName(w)]), words = parseTags(typed).filter(n => !all.some(t => fold(t.name) === fold(n)) && !fresh.some(([, m]) => fold(m) === fold(n)));
   let h = words.length ? `<button type="button" class="newt" data-newt="${esc(words.join(','))}">${ic('plus', 17)}<span>Create ${esc(words.join(', '))}</span></button>` : ''; h += group('New', fresh);
   const tree = catTree(); for (const [c] of tree) { const l = all.filter(t => t.cat === c.id); h += group(esc(pathName(c.id)), (fold(c.name).includes(q) ? l : l.filter(fits)).map(pair), true); }
@@ -134,7 +140,7 @@ async function pickTagCat(ids) {
   const cat = r.made[0] ? await makeCat(r.made[0], null) : r.ids[0] || null; await save(l.map(o => ({ ...World.tagObj(o.id), cat, made: true }))); toast(`${l.length === 1 ? nameOf(l[0]) : l.length + ' tags'} ${cat ? 'now in ' + pathName(cat) : 'without a category'}`, { undo: true });
 }
 async function pickCatTags(id) { // all the tags of one category at once
-  const was = World.tags().filter(t => t.cat === id).map(t => t.id), r = await pickFrom(`Tags in ${esc(World.nameOf(id))}`, World.tags().sort((a, b) => a.name.localeCompare(b.name)).map(t => ({ id: t.id, name: t.name, html: `${esc(t.name)}${t.cat && t.cat !== id ? ` <small>${esc(pathName(t.cat))}</small>` : ''}`, icon: mini({ id: t.id, color: t.color }) })), was, { create: true, hint: 'A tag has one category. Choosing it here takes it out of the other one.' }); if (!r) return;
+  const was = World.tags().filter(t => t.cat === id).map(t => t.id), r = await pickFrom(`Tags in ${esc(World.nameOf(id))}`, World.tags().sort((a, b) => a.name.localeCompare(b.name)).map(t => ({ id: t.id, name: t.name, html: `${esc(t.name)}${t.cat && t.cat !== id ? ` <small>${esc(pathName(t.cat))}</small>` : ''}`, icon: mini({ id: t.id, color: t.color, icon: t.icon }) })), was, { create: true, hint: 'A tag has one category. Choosing it here takes it out of the other one.' }); if (!r) return;
   const out = [...r.ids.filter(x => !was.includes(x)).map(x => ({ ...World.tagObj(x), cat: id, made: true })), ...was.filter(x => !r.ids.includes(x)).map(x => ({ ...World.tagObj(x), cat: null, made: true })), ...r.made.flatMap(parseTags).map(n => tagRecord(World.tag(tagKey(n)) ? apart(n) : n, id))]; if (out.length) { await save(out); toast('Saved', { undo: true }); }
 }
 async function pickTags(o) { const f = await ask('Tags', tagPick('tags', o.tags || [], 'Tags of ' + esc(nameOf(o)))); if (f) await patch(o.id, { tags: pickedTags(f, 'tags') }); }
@@ -147,12 +153,52 @@ async function pickCats(list) { // put pictures in a category directly, without 
   const r = await pickFrom(one ? `Categories of ${esc(nameOf(one))}` : `Add ${list.length} pictures to`, catItems(), one ? (one.cats || []).filter(realCat) : [], { create: true, hint: via.length ? `Its tags already put it in ${esc(via.map(c => c.name).join(', '))}.` : '' }); if (!r) return false;
   const ids = [...r.ids]; for (const n of r.made) ids.push(await makeCat(n, null)); await save(list.map(o => ({ ...o, cats: one ? ids : [...new Set([...(o.cats || []), ...ids])] }))); toast('Saved', { undo: true }); return true;
 }
+// ---- icons for names ---------------------------------------------------------
+async function pickIcon(ids) {
+  const l = ids.map(plainOf).filter(o => o && (o.t === 'tagland' || (o.t === 'cat' && !SYSTEM.has(o.id)))); if (!l.length) return; let tab = l[0].icon?.startsWith('i:') ? 'icon' : 'emoji', now = l.length === 1 ? l[0].icon || '' : '';
+  const f = await ask(l.length === 1 ? `Icon of ${esc(nameOf(l[0]))}` : `Icon of ${l.length} things`, `<input type="hidden" name="icon" value="${esc(now)}"><div class="seg" role="group" aria-label="Emoji or icon"><button type="button" data-tab="emoji">Emoji</button><button type="button" data-tab="icon">Icons</button></div><input type="search" class="pfq" placeholder="Search: sun, heart, sea…" aria-label="Search" autocomplete="off"><div class="icons" tabindex="-1"></div>`, 'Save', { onopen(d) {
+    const box = $('.icons', d), q = $('.pfq', d), draw = () => {
+      const w = fold(q.value).split(/\s+/).filter(Boolean), fits = s => w.every(x => s.includes(x)), sets = tab === 'emoji' ? EMOJI : ICON_SETS;
+      $$('[data-tab]', d).forEach(b => b.setAttribute('aria-pressed', b.dataset.tab === tab));
+      box.innerHTML = (now && !w.length ? `<button type="button" class="opl" data-icon="">${ic('x', 18)}<span>No icon</span></button>` : '') + (sets.map(([g, items]) => { const m = items.filter(([, s]) => fits(s)); return m.length ? `<h4>${esc(g)}</h4><div class="ig">${m.map(([v, s]) => { const k = tab === 'emoji' ? v : 'i:' + v; return `<button type="button" data-icon="${esc(k)}" title="${esc(tab === 'emoji' ? s : v.replace(/-/g, ' '))}" aria-pressed="${k === now}">${mark(k, 24)}</button>`; }).join('')}</div>` : ''; }).join('') || '<p class="hint">Nothing found. Try another word.</p>');
+    };
+    q.oninput = () => { draw(); box.scrollTop = 0; }; draw(); $('[aria-pressed=true]', box)?.scrollIntoView({ block: 'center' });
+    d.addEventListener('click', function pick(e) { if (!box.isConnected) return d.removeEventListener('click', pick); const t = e.target.closest('[data-tab]'), b = e.target.closest('[data-icon]'); if (t) { tab = t.dataset.tab; draw(); box.scrollTop = 0; } if (b) { now = b.dataset.icon; $('[name=icon]', d).value = now; $$('[data-icon]', box).forEach(x => x.setAttribute('aria-pressed', x === b)); $('[data-ok]', d).click(); } });
+  } }); if (f) await save(ids.map(plainOf).filter(o => o && !SYSTEM.has(o.id) && (o.t === 'cat' || o.t === 'tagland')).map(o => ({ ...o, icon: f.get('icon') || '', ...(o.t === 'tagland' ? { made: true } : {}) })));
+}
+
+// ---- covers and backgrounds -------------------------------------------------------
+// Either one of your pictures, or a file uploaded only for this. Such a file is
+// an 'asset' (A-…): it has no page and never shows up among your pictures.
+const usesAsset = id => [...S.objs.values()].filter(o => !o.del && (o.cover === id || o.bg?.pic === id));
+const leaveAsset = (id, by) => { const a = S.objs.get(id); return a?.t === 'asset' && !a.del && !usesAsset(id).some(o => o.id !== by) ? [binned(a)] : []; }; // the last one to use it lets go: to the trash
+async function addAsset(file) {
+  const hash = await fingerprint(file), same = hash && live('asset').find(a => a.hash === hash); if (same) return same;
+  const { full, thumb: th, ...info } = await readPicture(file), id = newId('A', S.objs); await putImage(id, full, th); delete info.date;
+  return { id, t: 'asset', name: (file.name || 'Picture').replace(/\.[^.]+$/, ''), hash, ...info, added: Date.now() };
+}
+// gives { asset } for an uploaded one, { id } for a picture, or whatever else was chosen
+async function chooseImage(title, now, pics, more = []) {
+  let file = null; const old = live('asset').filter(a => a.id !== now);
+  const c = await new Promise(done => ask(title, `<div class="start"><button type="button" data-one>${ic('upload')}<span><b>Upload a picture only for this</b><small>It is not added to your pictures.</small></span></button>${pics.length ? `<button value="mine">${ic('images')}<span><b>Choose one of your pictures</b></span></button>` : ''}${old.length ? `<button value="old">${ic('image')}<span><b>Uploaded before</b><small>${plural(old.length, 'cover')} or background${old.length === 1 ? '' : 's'} used elsewhere.</small></span></button>` : ''}${more.map(([v, i, b, s]) => `<button value="${v}">${ic(i)}<span><b>${b}</b>${s ? `<small>${s}</small>` : ''}</span></button>`).join('')}</div><div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true, onopen(d) {
+    $('[data-one]', d).onclick = () => { const i = $('#onepic'); i.value = ''; i.onchange = () => { file = i.files[0]; d.close('file'); }; i.click(); };
+  } }).then(f => done(f?.choice || null)));
+  if (!c) return null;
+  if (c === 'file') { if (!file) return null; try { return { asset: await addAsset(file) }; } catch (e) { console.warn(e); toast(e?.name === 'QuotaExceededError' ? 'This device is out of space' : 'This picture could not be opened'); return null; } }
+  if (c === 'mine' || c === 'old') { const r = await pickPicture(title, now, c === 'old' ? old : pics); return r?.ids[0] ? { id: r.ids[0] } : null; }
+  return { other: c };
+}
 const pickPicture = (title, now, pics, more = {}, first = []) => pickFrom(title, [...first, ...pics.map(p => ({ id: p.id, name: nameOf(p), icon: thumb(p) }))], now ? [now] : [], { one: true, ...more });
-async function pickCover(id) { const c = plainOf(id), r = await pickPicture(`Cover of ${esc(nameOf(c))}`, c.cover, [...World.picsIn(id)].reverse(), { none: 'The newest picture' }, [{ id: 'none', name: 'No picture, only its colour' }]); if (r) await save([{ ...c, cover: r.ids[0] || null }]); }
+async function pickCover(id) {
+  const c = plainOf(id), r = await chooseImage(`Cover of ${esc(nameOf(c))}`, c.cover, [...World.picsIn(id)].reverse(), [['new', 'sparkles', 'Always the newest picture', 'It changes by itself when you add pictures.'], ['none', 'palette', 'No picture, only its colour']]); if (!r) return;
+  const cover = r.asset?.id || r.id || (r.other === 'none' ? 'none' : null); if (cover === (c.cover || null)) return;
+  await save([...(r.asset ? [r.asset] : []), { ...c, cover }, ...leaveAsset(c.cover, c.id)]); toast('Cover changed', { undo: true });
+}
 
 // ---- adding pictures ------------------------------------------------------
-const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', avif: 'image/avif', bmp: 'image/bmp' };
-const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/avif': 'avif', 'image/bmp': 'bmp' };
+const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', avif: 'image/avif', bmp: 'image/bmp', mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska', ogv: 'video/ogg', '3gp': 'video/3gpp' };
+const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/avif': 'avif', 'image/bmp': 'bmp', 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'video/x-matroska': 'mkv', 'video/ogg': 'ogv', 'video/3gpp': '3gp' };
+const typeOf = f => f.type || MIME[(f.name || '').split('.').pop().toLowerCase()] || '', isVideo = f => /^video\//.test(typeOf(f));
 
 async function shrink(blob, max, q) { // a copy no bigger than max pixels on its long side
   const img = blob.type === 'image/svg+xml' ? await loadImg(blob) : await createImageBitmap(blob);
@@ -178,11 +224,27 @@ async function readPicture(file) {
   return { full, thumb: small.blob, iw: small.w, ih: small.h, ar: small.w / small.h, col: averageColour(small.canvas), ext: EXT[full.type] || 'jpg', bytes: full.size, date: type === 'image/jpeg' ? exifDate(await file.slice(0, 262144).arrayBuffer()) : null };
 }
 
+// A video keeps its file as it is, plus a still image to show on the canvas.
+async function readVideo(file) {
+  const type = typeOf(file), url = URL.createObjectURL(file), v = document.createElement('video'), when = (ok, ms) => new Promise((done, no) => { const t = setTimeout(() => no(new Error('slow')), ms); v.addEventListener(ok, () => { clearTimeout(t); done(); }, { once: true }); v.addEventListener('error', () => { clearTimeout(t); no(new Error('cannot play')); }, { once: true }); });
+  try {
+    v.muted = true; v.playsInline = true; v.preload = 'auto'; const ready = when('loadeddata', 30000); v.src = url; await ready; if (!v.videoWidth) throw new Error('no picture in it');
+    const dur = isFinite(v.duration) ? v.duration : 0; if (dur > .2) { const there = when('seeked', 8000); v.currentTime = Math.min(1, dur / 3); await there.catch(() => { }); }
+    const k = Math.min(1, 1600 / Math.max(v.videoWidth, v.videoHeight)), c = document.createElement('canvas'); c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k); c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    const full = await new Promise(r => c.toBlob(r, 'image/webp', .86)), small = await shrink(full, 360, .8);
+    return { full, thumb: small.blob, film: file.slice(0, file.size, type), iw: v.videoWidth, ih: v.videoHeight, ar: v.videoWidth / v.videoHeight, col: averageColour(small.canvas), ext: EXT[full.type] || 'webp', bytes: full.size, video: true, vext: EXT[type] || 'mp4', vbytes: file.size, dur };
+  } finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); }
+}
+// a long file is recognised by its size, its start and its end
+const filmPrint = f => fingerprint(new Blob([String(f.size), f.slice(0, 1e6), f.slice(-1e6)]));
+const countOf = l => { const v = l.filter(x => x).length, p = l.length - v; return [p && plural(p, 'picture'), v && plural(v, 'video')].filter(Boolean).join(' and '); }; // l: is it a video?
+
 async function addFiles(files, dest = currentCat()) {
-  files = [...files].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|svg|avif|bmp|heic)$/i.test(f.name || ''));
-  if (!files.length) return toast('No pictures in there');
+  files = [...files].filter(f => /^(image|video)\//.test(typeOf(f)) || /\.heic$/i.test(f.name || ''));
+  if (!files.length) return toast('No pictures or videos in there');
   const prev = files.slice(0, 14).map(f => URL.createObjectURL(f));
-  const f = await ask(`Add ${plural(files.length, 'picture')}`, `<div class="pre">${prev.map(u => `<img class="th" src="${u}" alt="">`).join('')}</div>${whereAndTags(dest)}`, 'Add');
+  const heavy = files.filter(f => isVideo(f) && f.size > Sync.LIMIT);
+  const f = await ask(`Add ${countOf(files.map(isVideo))}`, `<div class="pre">${prev.map((u, i) => isVideo(files[i]) ? `<video class="th" src="${u}#t=0.5" muted playsinline preload="metadata"></video>` : `<img class="th" src="${u}" alt="">`).join('')}</div>${heavy.length ? `<p class="hint">${heavy.length === 1 ? `“${esc(heavy[0].name)}” is ${size(heavy[0].size)}` : `${heavy.length} videos are over 100 MB`}. Videos over 100 MB stay on this device; your other devices only show their still image.</p>` : ''}${whereAndTags(dest)}`, 'Add');
   prev.forEach(URL.revokeObjectURL);
   if (f) await addItems(files.map(file => ({ file })), f);
 }
@@ -191,8 +253,8 @@ const whereAndTags = dest => `${catTree().length ? `<label class="f">Category<se
 
 // The two ways to add: a file from this device, or the address of a picture online.
 async function addPictures() {
-  const f = await ask('Add pictures', `<div class="start">
-    <button type="button" data-upload><span class="sw">${ic('upload')}</span><span><b>Upload</b><small>Choose pictures from this device.</small></span></button>
+  const f = await ask('Add pictures or videos', `<div class="start">
+    <button type="button" data-upload><span class="sw">${ic('upload')}</span><span><b>Upload</b><small>Choose pictures and videos from this device.</small></span></button>
     <button value="url"><span class="sw">${ic('link')}</span><span><b>Use a URL</b><small>Paste the address of a picture on the internet.</small></span></button></div>
     <div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true, onopen: d => { d.querySelector('[data-upload]').onclick = () => { d.close('no'); const i = $('#files'); i.value = ''; i.click(); }; } });
   if (f?.choice === 'url') await addUrls();
@@ -262,12 +324,12 @@ async function addItems(items, f) {
     if (items.length > 2) toast(`Adding ${i + 1} of ${items.length}`);
     try {
       if (link) { if (known.has(link)) { twice++; continue; } known.add(link); made.push(object(newId('P', S.objs), i, { name, link, iw: w, ih: h, ar: w / h })); continue; }
-      const hash = await fingerprint(file);
+      const film = isVideo(file), hash = await (film ? filmPrint(file) : fingerprint(file));
       if (hash && known.has(hash)) { twice++; continue; }
-      const { full: big, thumb: th, bytes, ...info } = await readPicture(file), id = newId('P', S.objs);
-      await putImage(id, big, th);
+      const { full: big, thumb: th, bytes, film: whole, ...info } = await (film ? readVideo : readPicture)(file), id = newId('P', S.objs);
+      if (whole) await putVideo(id, whole); await putImage(id, big, th);
       if (hash) known.add(hash);
-      made.push(object(id, i, { name: name || (file.name || 'Picture').replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim() || 'Picture', hash, bytes, ...(src ? { src } : {}), ...info }));
+      made.push(object(id, i, { name: name || (file.name || (film ? 'Video' : 'Picture')).replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim() || 'Picture', hash, bytes, ...(src ? { src } : {}), ...info }));
     } catch (e) { if (e?.name === 'QuotaExceededError') { full = true; break; } console.warn(name || file?.name, e); bad++; }
   }
   if (made.length) {
@@ -276,7 +338,7 @@ async function addItems(items, f) {
     if (view === 'map') { const l = made.flatMap(o => World.of(o.id)); if (l.length) MapView.show(l.map(v => v.parent ? get(v.parent) : v), .86); }
     if (!setting.get('knowsHold')) setTimeout(() => toast('Hold anything to pick it up'), 3400);
   }
-  toast([full ? 'This device is out of space' : '', made.length ? `${plural(made.length, 'picture')} added${view === 'map' && cat && !World.of(made[0].id).length ? ` to ${World.nameOf(cat)}` : ''}` : '', twice ? `${twice} already here, skipped` : '', bad ? `${bad} could not be opened` : ''].filter(Boolean).join('. ') || 'Nothing added');
+  toast([full ? 'This device is out of space' : '', made.length ? `${countOf(made.map(o => o.video))} added${view === 'map' && cat && !World.of(made[0].id).length ? ` to ${World.nameOf(cat)}` : ''}` : '', twice ? `${twice} already here, skipped` : '', bad ? `${bad} could not be opened${items.some(i => i.file && isVideo(i.file)) ? '. This browser may not be able to play that kind of video' : ''}` : ''].filter(Boolean).join('. ') || 'Nothing added');
 }
 // the category and the tag you are looking at are the likely ones to add to
 function currentCat() { const o = openId && plainOf(openId); return o?.t === 'cat' && realCat(o.id) ? o.id : view === 'library' && realCat(folder) ? folder : view === 'map' && realCat(World.id) ? World.id : o?.t === 'tagland' ? o.cat : null; }
@@ -325,7 +387,7 @@ const byOf = m => m.startsWith('by:') ? columnOf('photo', m.slice(3)) : null;
 const modeName = () => { const w = World.record(), m = World.mode; return m === 'free' ? 'Each alone' : m === 'axes' ? [w.ax, w.ay].map(id => columnOf('photo', id)?.name).filter(Boolean).join(' × ') || 'Two properties' : byOf(m) ? 'By ' + byOf(m).name.toLowerCase() : 'By tag'; };
 function drawWhere() {
   const id = World.id, root = id === ROOT, l = SYSTEM.has(id) ? (root ? [] : [{ id, name: World.nameOf(id) }]) : [...World.path(id)], a = World.axes, el = $('#where'), doors = World.mode === 'cats'; if (World.all) l.push({ name: 'All pictures', end: true });
-  el.innerHTML = `<div class="path"><button type="button" data-world="${ROOT}" ${root ? 'aria-current="page"' : ''} aria-label="Home">${ic('house', 18)}${root || !l.length ? 'Home' : ''}</button>${l.map((c, i) => `<i aria-hidden="true">›</i><button type="button" ${c.end ? 'aria-current="page"' : i === l.length - 1 ? 'data-do="about" aria-current="page"' : `data-world="${c.id}"`}>${esc(c.name)}</button>`).join('')}</div>
+  el.innerHTML = `<div class="path"><button type="button" data-world="${ROOT}" ${root ? 'aria-current="page"' : ''} aria-label="Home">${ic('house', 18)}${root || !l.length ? 'Home' : ''}</button>${l.map((c, i) => `<i aria-hidden="true">›</i><button type="button" ${c.end ? 'aria-current="page"' : i === l.length - 1 ? 'data-do="about" aria-current="page"' : `data-world="${c.id}"`}>${c.icon ? mark(c.icon) : ''}${esc(c.name)}</button>`).join('')}</div>
     ${root ? World.data().pics.length ? `<button type="button" class="how" data-world="${EVERY}">${ic('images', 18)}All pictures</button>` : '' : doors ? `<button type="button" class="how" data-do="allpics">${ic('images', 18)}All pictures</button>` : `<button type="button" class="how" data-do="arrange">${ic('chart-scatter', 18)}${esc(modeName())}</button>`}`;
   const p = $('.path', el); p.scrollLeft = p.scrollWidth;
   const empty = root ? !World.objs().size && (World.data().pics.length ? '' : 'Nothing here yet. Press New to make your first category, or add pictures.') : !World.objs().size && 'This world is empty. Add pictures, or press New to make a tag or a category in it.';
@@ -370,7 +432,7 @@ function followPick() { // show the page of what is picked up, without adding a 
 // nothing picked up: everything that is on this canvas, and the grounds you registered
 function drawOverview(el) {
   const top = panelFor === 'all' ? el.scrollTop : 0, root = World.id === ROOT, lands = [...liveOn('place')].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), doors = root ? catTree() : lands.filter(o => o.portal).map(o => [plainOf(o.id), 0]), groups = lands.filter(o => o.group), alone = liveOn('photo').filter(o => !o.parent);
-  const row = (id, pic, name, small, d = 0) => `<button type="button" data-see="${id}" style="--d:${d}">${pic}<span>${esc(name)}</span><small>${small || ''}</small></button>`, sec = (t, l) => l.length ? `<div class="sec"><h3>${t}</h3><div class="side flat">${l.join('')}</div></div>` : '';
+  const row = (id, pic, name, small, d = 0) => `<button type="button" data-see="${id}" style="--d:${d}">${pic}<span>${isCat(id) ? faceName(plainOf(id)) : esc(name)}</span><small>${small || ''}</small></button>`, sec = (t, l) => l.length ? `<div class="sec"><h3>${t}</h3><div class="side flat">${l.join('')}</div></div>` : '';
   el.innerHTML = `<div class="phead"><b class="ptitle">${esc(World.nameOf(World.id))}</b><button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button></div>
   <div class="pbody">${SYSTEM.has(World.id) ? '' : `<div class="acts"><button type="button" class="btn sm" data-do="about">${ic('pencil-line', 17)}Page of this category</button></div>`}
     ${sec(root ? 'Categories' : 'Categories in it', doors.map(([c, d]) => row(c.id, face(c), nameOf(c), World.picsIn(c.id).length, d)))}${sec(['tags', 'cats'].includes(World.mode) ? 'Tags' : 'Groups', groups.map(o => row(o.id, swatch(o), o.name, o.count)))}${sec('Pictures standing alone', alone.slice(0, 40).map(o => row(o.ref, thumb(o), nameOf(o))))}
@@ -408,7 +470,7 @@ async function editGround(id) {
 const groundButtons = now => grounds().map(g => `<button type="button" data-ground="${g.id}" aria-pressed="${!!now && sameLook(now, g) && (!now.gid || now.gid === g.id || !get(now.gid))}">${swatch(g)}<span>${esc(g.name)}</span></button>`).join('');
 
 const safeLink = v => /^https?:\/\//i.test(v || '') ? v : v && /^[\w-]+(\.[\w-]+)+/.test(v) ? 'https://' + v : null;
-const chipOf = (q, x = '') => `<span class="chip"><button type="button" class="ct" data-go="${q.id}">${esc(nameOf(q))}</button>${x}</span>`;
+const chipOf = (q, x = '') => `<span class="chip"><button type="button" class="ct" data-go="${q.id}">${named(q)}</button>${x}</span>`;
 
 function propRow(o, p) {
   const v = valueOf(o, p), label = esc(p.name), own = !p.ro; let h;
@@ -434,11 +496,12 @@ function drawPanel() {
   // never redraw a field somebody is typing in
   if (panelFor === o.id && el.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea')) { panelStale = true; return; }
   panelStale = false;
-  const top = panelFor === o.id ? el.scrollTop : 0, photo = o.t === 'photo', cat = o.t === 'cat', tag = o.t === 'tagland', val = !!o.val, entry = o.t === 'entry', sys = SYSTEM.has(o.id), kind = photo ? 'photo' : cat ? 'cat' : tag ? 'tagland' : entry ? o.db : null;
+  const top = panelFor === o.id ? el.scrollTop : 0, photo = o.t === 'photo', film = photo && o.video, cat = o.t === 'cat', tag = o.t === 'tagland', val = !!o.val, entry = o.t === 'entry', sys = SYSTEM.has(o.id), kind = photo ? 'photo' : cat ? 'cat' : tag ? 'tagland' : entry ? o.db : null;
   const seenAs = photo && view === 'map' ? World.of(o.id) : [], lone = seenAs.find(v => !v.parent), W = World.id, inWorld = view === 'map' && W !== ROOT, cover = cat && coverOf(o);
   const defs = kind && !sys ? colsOf(kind).filter(p => !p.built).map(p => propRow(o, p)).join('') : '', pics = cat ? World.picsIn(o.id) : tag ? World.tag(o.tag)?.pics || [] : val ? o.val.pics : [];
   const up = cat ? World.path(o.id).slice(0, -1) : tag && o.cat ? World.path(o.cat) : [], crumbs = photo ? World.catsOf(o).map(c => `<button type="button" data-world="${c.id}">${esc(c.name)}</button>`).join('<span aria-hidden="true">,</span>') || 'Not in a category' : cat || tag ? up.map(p => `<button type="button" data-world="${p.id}">${esc(p.name)}</button>`).join('<span aria-hidden="true">›</span>') || (cat ? 'Main category' : 'Not in a category') : entry ? `<button type="button" data-db="${o.db}">${esc(dbName(o.db))}</button>` : esc(columnOf('photo', o.by)?.name || '');
   const tags = cat && !sys ? World.tags().filter(t => t.cat === o.id).map(t => World.tagObj(t.id)) : [];
+  const running = panelFor === o.id && $('#bigvid', el), going = running && !running.paused; // a video that plays goes on playing
   el.innerHTML = `
   <div class="phead">
     <button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button>
@@ -448,12 +511,12 @@ function drawPanel() {
     ${sys || val ? '' : `<button type="button" class="ib" data-do="delete" aria-label="Delete">${ic('trash-2')}</button>`}
   </div>
   <div class="pbody">
-    ${photo ? `<button type="button" class="big" data-do="light" aria-label="Full size"><img alt="" id="bigimg" referrerpolicy="no-referrer" ${S.have.has(o.id) || linkOf(o) ? '' : 'hidden'}>${S.have.has(o.id) || linkOf(o) ? '' : '<div class="wait">This picture is still on its way from your other device.</div>'}</button>`
+    ${film ? filmBox(o) : photo ? `<button type="button" class="big" data-do="light" aria-label="Full size"><img alt="" id="bigimg" referrerpolicy="no-referrer" ${S.have.has(o.id) || linkOf(o) ? '' : 'hidden'}>${S.have.has(o.id) || linkOf(o) ? '' : '<div class="wait">This picture is still on its way from your other device.</div>'}</button>`
       : entry ? '' : cover ? `<button type="button" class="big cover" data-do="cover" aria-label="Change the cover">${thumb(cover)}<span>${ic('image', 17)}Change the cover</span></button>` : `<button type="button" class="ground" data-do="colourit" style="--k:${hueOf(o)}" aria-label="Change the colour"><span>${ic('palette', 17)}Change the colour</span></button>`}
-    <div>${sys || val ? `<h2 class="ptitle" style="padding:4px 0">${esc(o.name || World.nameOf(o.id))}</h2>` : `<textarea class="title" data-f="name" rows="1" aria-label="Name" placeholder="Name">${esc(tag ? o.name : o.name)}</textarea>`}<nav class="crumbs" aria-label="Where it is">${crumbs}</nav></div>
+    <div>${sys || val || !(cat || tag) ? '' : `<button type="button" class="icb" data-do="icon" aria-label="${o.icon ? 'Change the icon' : 'Add an icon'}" title="${o.icon ? 'Change the icon' : 'Add an icon'}">${o.icon ? mark(o.icon, 30) : ic('smile-plus', 20) + 'Add an icon'}</button>`}${sys || val ? `<h2 class="ptitle" style="padding:4px 0">${esc(o.name || World.nameOf(o.id))}</h2>` : `<textarea class="title" data-f="name" rows="1" aria-label="Name" placeholder="Name">${esc(tag ? o.name : o.name)}</textarea>`}<nav class="crumbs" aria-label="Where it is">${crumbs}</nav></div>
     ${photo || entry ? '' : `<div class="sec"><h3>My grounds</h3><div class="kinds">${groundButtons(o)}<button type="button" data-do="register">${ic('bookmark-plus', 22)}<span>Register this ground</span></button></div>${get(o.gid) && !sameLook(o, get(o.gid)) ? `<button type="button" class="btn sm" style="margin-top:8px" data-do="regupdate">${ic('refresh-cw', 17)}Save these changes to ${esc(get(o.gid).name)}</button>` : ''}</div>`}
     <div class="props">
-      ${photo ? fixed('tag', 'Tags', `<div class="chips">${(o.tags || []).map((t, i) => `<span class="chip"><button type="button" class="ct" data-gotag="${tagId(tagKey(t))}" title="Show this tag">${esc(World.labelOf(t))}</button><button type="button" data-untag="${i}" aria-label="Remove ${esc(tagName(t))}">${ic('x', 15)}</button></span>`).join('')}</div>${small('picktags', 'tag', 'Choose tags')}`) + fixed('folder', 'Categories', `<div class="chips">${World.catsOf(o).map(c => (o.cats || []).includes(c.id) ? chipOf(c, `<button type="button" data-uncat="${c.id}" aria-label="Take out of ${esc(c.name)}">${ic('x', 15)}</button>`) : chipOf(c)).join('')}</div>${small('pickcats', 'folder', 'Choose')}`) + fixed('calendar', 'Date', `<input type="date" data-f="date" value="${esc(o.date || '')}" aria-label="Date">`) : ''}
+      ${photo ? fixed('tag', 'Tags', `<div class="chips">${(o.tags || []).map((t, i) => `<span class="chip"><button type="button" class="ct" data-gotag="${tagId(tagKey(t))}" title="Show this tag">${mark(World.tag(tagKey(t))?.icon)}${esc(World.labelOf(t))}</button><button type="button" data-untag="${i}" aria-label="Remove ${esc(tagName(t))}">${ic('x', 15)}</button></span>`).join('')}</div>${small('picktags', 'tag', 'Choose tags')}`) + fixed('folder', 'Categories', `<div class="chips">${World.catsOf(o).map(c => (o.cats || []).includes(c.id) ? chipOf(c, `<button type="button" data-uncat="${c.id}" aria-label="Take out of ${esc(c.name)}">${ic('x', 15)}</button>`) : chipOf(c)).join('')}</div>${small('pickcats', 'folder', 'Choose')}`) + fixed('calendar', 'Date', `<input type="date" data-f="date" value="${esc(o.date || '')}" aria-label="Date">`) : ''}
       ${tag ? fixed('folder', 'Category', `${o.cat ? `<div class="chips">${chipOf(plainOf(o.cat))}</div>` : ''}${small('tagcat', 'folder', o.cat ? 'Change' : 'Choose a category')}`) : ''}
       ${cat && !sys ? fixed('folder', 'Inside', `${o.parent && plainOf(o.parent) ? `<div class="chips">${chipOf(plainOf(o.parent))}</div>` : ''}${small('parent', 'folder', o.parent ? 'Change' : 'Put it in a category')}`) + fixed('tag', 'Its tags', `<div class="chips">${tags.map(t => chipOf(t, `<button type="button" data-uncatag="${t.id}" aria-label="Take ${esc(nameOf(t))} out">${ic('x', 15)}</button>`)).join('')}</div>${small('cattags', 'tag', 'Choose tags')}`) + fixed('boxes', 'Categories in it', `<div class="chips">${World.kidsOf(o.id).map(k => chipOf(k)).join('')}</div>${small('newsub', 'plus', 'New')}`) : ''}
       ${cat ? fixed('image', 'Cover', `${o.cover === 'none' ? '<span class="stat">Only its colour</span>' : ''}${small('cover', 'image', 'Choose')}${cover ? small('colourit', 'palette', 'Colour') : ''}`) : ''}
@@ -474,13 +537,24 @@ function drawPanel() {
         <label><input type="checkbox" data-c="nn" ${o.nn ? '' : 'checked'}>Show its name</label></div>`}
     ${pics.length ? `<div class="sec"><h3>${plural(pics.length, 'picture')}</h3><div class="minis">${pics.slice(-12).reverse().map(q => `<button type="button" data-go="${q.id}" aria-label="${esc(nameOf(q))}">${thumb(q)}</button>`).join('')}</div>
       ${val ? '' : `<button type="button" class="btn sm" style="margin-top:8px" ${tag ? `data-tagfolder="${esc(o.tag)}"` : `data-folder="${o.id === NONE ? 'bare' : o.id}"`}>${ic('folder', 17)}Open in the library</button>`}</div>` : ''}
-    <p class="hint" ${tag || val || sys ? 'hidden' : ''}>Added ${new Date(o.added > 1 ? o.added : Date.now()).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}${photo && o.iw ? `. ${o.iw} × ${o.ih} px${o.bytes ? ', ' + size(o.bytes) : ''}` : ''}${photo && /^https?:/i.test(o.link || o.src || '') ? `. ${o.link && !S.have.has(o.id) ? 'Shown from' : 'From'} <a href="${esc(o.link || o.src)}" target="_blank" rel="noopener noreferrer">${esc(siteOf(o.link || o.src))}</a>` : ''}</p>
+    <p class="hint" ${tag || val || sys ? 'hidden' : ''}>Added ${new Date(o.added > 1 ? o.added : Date.now()).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}${photo && o.iw ? `. ${film && o.dur ? clock(o.dur) + ', ' : ''}${o.iw} × ${o.ih} px${o.vbytes || o.bytes ? ', ' + size(o.vbytes || o.bytes) : ''}` : ''}${photo && /^https?:/i.test(o.link || o.src || '') ? `. ${o.link && !S.have.has(o.id) ? 'Shown from' : 'From'} <a href="${esc(o.link || o.src)}" target="_blank" rel="noopener noreferrer">${esc(siteOf(o.link || o.src))}</a>` : ''}</p>
   </div>`;
   el.hidden = false; hydrate(el); drawShapeIcons(el); fitTitle();
-  if (photo && (S.have.has(o.id) || linkOf(o))) showBig(o.id);
+  if (film) { if (running && $('#bigvid', el)) { $('#bigvid', el).replaceWith(running); if (going) running.play().catch(() => { }); } else showFilm(o.id); } else if (photo && (S.have.has(o.id) || linkOf(o))) showBig(o.id);
   panelFor = o.id; el.scrollTop = top;
 }
 const fitTitle = () => { const t = $('.title'); if (t && !CSS.supports('field-sizing', 'content')) { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; } };
+// the video on its page: to play, to fetch, or not reachable
+let filmUrl = null;
+function filmBox(o) {
+  const still = thumb(o); if (S.have.has(o.id + '/v')) return `<div class="big film"><video id="bigvid" controls playsinline preload="metadata"></video></div>`;
+  const say = !Sync.conf() ? 'This video is not on this device.' : o.vbytes > Sync.LIMIT ? `This video is ${size(o.vbytes)}. Videos over 100 MB stay on the device where you added them.` : !Sync.videoThere(o.id) ? Sync.state.mode === 'offline' ? 'You are offline. The video can be fetched later.' : 'This video is still being sent by your other device.' : Sync.videoComing(o.id) ? `On its way: ${Math.round(100 * Sync.videoDone(o.id))}%` : '';
+  return `<div class="big film">${still}<div class="over">${say ? `<p>${say}</p>` : `<button type="button" class="btn pri" data-do="getfilm">${ic('hard-drive-download')}Get this video, ${size(o.vbytes)}</button>`}</div></div>`;
+}
+async function showFilm(id) {
+  const v = $('#bigvid'); if (!v) return; const [row, still] = await Promise.all([dbGet('img', id + '/v'), thumbUrl(id)]); if (openId !== id || !row || !v.isConnected) return;
+  if (filmUrl) URL.revokeObjectURL(filmUrl); filmUrl = URL.createObjectURL(row.full); if (still) v.poster = still; v.src = filmUrl; v.onerror = () => v.isConnected && toast('This browser cannot play this kind of video');
+}
 let bigFor = null, bigUrl = null;
 async function showBig(id) {
   const link = !S.have.has(id) && linkOf(get(id));
@@ -568,19 +642,19 @@ let sort = setting.get('sort', 'new'), text = '', onTags = [], limit = 180, pick
 const picked = new Set();
 const hayOf = o => fold([o.id, nameOf(o), o.note, ...(o.tags || []).map(World.labelOf), ...World.catsOf(o).flatMap(c => World.path(c.id)).map(c => c.name), ...columnsOf('photo').filter(p => !p.built).map(p => plainText(valueOf(o, p), p))].join(' '));
 function libraryList() {
-  const l = folder === 'all' ? World.data().pics : folder === 'bare' ? World.picsIn(NONE) : folder === 'untagged' ? World.data().pics.filter(o => !(o.tags || []).length) : World.picsIn(folder), words = fold(text).split(/\s+/).filter(Boolean);
+  const l = folder === 'all' ? World.data().pics : folder === 'bare' ? World.picsIn(NONE) : folder === 'untagged' ? World.data().pics.filter(o => !(o.tags || []).length) : folder === 'videos' ? World.data().pics.filter(o => o.video) : World.picsIn(folder), words = fold(text).split(/\s+/).filter(Boolean);
   const by = { new: (a, b) => b.added - a.added, old: (a, b) => a.added - b.added, name: (a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }), date: (a, b) => (b.date || '').localeCompare(a.date || '') };
   return l.filter(o => onTags.every(t => (o.tags || []).some(x => tagKey(x) === t)) && (!words.length || (h => words.every(w => h.includes(w)))(hayOf(o)))).sort(by[sort] || by.new);
 }
 // ---- the trash ----------------------------------------------------------------
-const BIN = { photo: 'Picture', cat: 'Category', ground: 'Registered ground', prop: 'Property', db: 'Database', entry: 'Entry', place: 'Place from before version 12. Restored, it becomes a category' };
+const BIN = { photo: 'Picture', asset: 'Uploaded cover or background', cat: 'Category', ground: 'Registered ground', prop: 'Property', db: 'Database', entry: 'Entry', place: 'Place from before version 12. Restored, it becomes a category' };
 function trashPage() {
   const groups = new Map(); for (const o of inBin()) (groups.get(o.bin.b) || groups.set(o.bin.b, []).get(o.bin.b)).push(o);
   const rows = [...groups].sort((a, b) => b[1][0].bin.at - a[1][0].bin.at), bytes = inBin().reduce((n, o) => n + (o.bytes || 0), 0);
   const row = ([b, l]) => {
     const o = l.find(x => b.startsWith(x.id + '.')) || l[0], rest = l.filter(x => x !== o), p = rest.filter(x => x.t === 'photo').length, q = rest.length - p;
-    const what = o.t === 'tagland' ? o.bin.pics?.length ? `Tag, from ${plural(o.bin.pics.length, 'picture')}` : 'Tag' : BIN[o.t] || '', also = [p && plural(p, 'picture'), q && plural(q, 'other thing')].filter(Boolean).join(' and ');
-    return `<li class="binrow">${['prop', 'db'].includes(o.t) ? `<span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic(o.t === 'db' ? 'table-2' : iconOf(o))}</span>` : face(o)}
+    const what = o.video ? 'Video' : o.t === 'tagland' ? o.bin.pics?.length ? `Tag, from ${plural(o.bin.pics.length, 'picture')}` : 'Tag' : BIN[o.t] || '', also = [p && plural(p, 'picture'), q && plural(q, 'other thing')].filter(Boolean).join(' and ');
+    return `<li class="binrow">${['prop', 'db'].includes(o.t) ? `<span class="sw" style="display:grid;place-items:center;--k:var(--soft);--k2:var(--soft)">${ic(o.t === 'db' ? 'table-2' : iconOf(o))}</span>` : (o.t === 'asset' ? thumb(o) : face(o))}
       <span class="bt"><b>${esc(tagName(o.name) || o.form || 'Untitled')}</b><small>${what}${also ? `, with ${also}` : ''}. ${new Date(o.bin.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</small></span>
       <button type="button" class="btn sm pri" data-restore="${esc(b)}">${ic('undo-2', 17)}Restore</button><button type="button" class="ib" data-forever="${esc(b)}" aria-label="Delete ${esc(nameOf(o))} for ever" title="Delete for ever">${ic('x')}</button></li>`;
   };
@@ -594,28 +668,28 @@ async function deleteForever(b) {
 }
 
 function drawLibrary() {
-  const el = $('#v-library'), all = World.data().pics; if (!['all', 'bare', 'untagged', 'trash'].includes(folder) && !realCat(folder)) folder = 'all';
-  const f = realCat(folder) ? plainOf(folder) : null, bare = World.picsIn(NONE).length, plain = all.filter(o => !(o.tags || []).length).length, count = c => World.picsIn(c.id).length;
-  const title = f ? nameOf(f) : { all: 'All pictures', bare: 'Not in a category', untagged: 'Without a tag' }[folder], subs = f ? World.kidsOf(f.id) : folder === 'all' ? World.kidsOf(null) : [], icon = i => `<span class="sw ics">${ic(i)}</span>`;
+  const el = $('#v-library'), all = World.data().pics; if (!['all', 'bare', 'untagged', 'videos', 'trash'].includes(folder) && !realCat(folder)) folder = 'all';
+  const f = realCat(folder) ? plainOf(folder) : null, bare = World.picsIn(NONE).length, plain = all.filter(o => !(o.tags || []).length).length, films = all.filter(o => o.video).length, count = c => World.picsIn(c.id).length;
+  const title = f ? nameOf(f) : { all: films ? 'All pictures and videos' : 'All pictures', bare: 'Not in a category', untagged: 'Without a tag', videos: 'Videos' }[folder], subs = f ? World.kidsOf(f.id) : folder === 'all' ? World.kidsOf(null) : [], icon = i => `<span class="sw ics">${ic(i)}</span>`;
   const old = $('.lib', el), top = old && el.dataset.f === folder ? old.scrollTop : 0, cur = document.activeElement?.id === 'lq' && document.activeElement.selectionStart;
   const sideBtn = (id, pic, name, c, d = 0) => `<button type="button" data-folder="${id}" style="--d:${d}" ${folder === id ? 'aria-current="true"' : ''}>${pic}<span>${name}</span><small>${c || ''}</small></button>`;
-  const trash = new Set(inBin().map(o => o.bin.b)).size, side = `<nav class="side" aria-label="Folders">${sideBtn('all', ic('images'), 'All pictures', all.length)}${bare ? sideBtn('bare', ic('inbox'), 'Not in a category', bare) : ''}${plain ? sideBtn('untagged', ic('tag'), 'Without a tag', plain) : ''}<hr>
+  const trash = new Set(inBin().map(o => o.bin.b)).size, side = `<nav class="side" aria-label="Folders">${sideBtn('all', ic('images'), 'All pictures', all.length)}${bare ? sideBtn('bare', ic('inbox'), 'Not in a category', bare) : ''}${plain ? sideBtn('untagged', ic('tag'), 'Without a tag', plain) : ''}${films ? sideBtn('videos', ic('clapperboard'), 'Videos', films) : ''}<hr>
     ${catTree().map(([c, d]) => sideBtn(c.id, swatch(c), esc(nameOf(c)), count(c), d)).join('')}<hr>${sideBtn('trash', ic('trash-2'), 'Trash', trash)}</nav>`;
   if (folder === 'trash') { el.innerHTML = side + `<div class="lib">${trashPage()}</div>`; el.dataset.f = folder; $('.lib', el).scrollTop = top; return hydrate(el); }
-  const list = libraryList(), shown = list.slice(0, limit), mark = o => picking ? `aria-pressed="${picked.has(o.id)}"` : openId === o.id ? 'aria-current="true"' : '', at = new Set((folder === 'all' ? all : f ? World.picsIn(folder) : list).flatMap(o => (o.tags || []).map(tagKey)));
+  const list = libraryList(), shown = list.slice(0, limit), state = o => picking ? `aria-pressed="${picked.has(o.id)}"` : openId === o.id ? 'aria-current="true"' : '', at = new Set((folder === 'all' ? all : f ? World.picsIn(folder) : list).flatMap(o => (o.tags || []).map(tagKey)));
   const tags = World.tags().filter(t => at.has(t.tag) || onTags.includes(t.tag)).sort((a, b) => b.pics.length - a.pics.length || a.name.localeCompare(b.name)), fold1 = (id, pic, b, s) => `<button type="button" data-folder="${id}">${pic}<span><b>${b}</b><small>${s}</small></span></button>`;
   el.innerHTML = `${side}
   <div class="lib">
     ${folder !== 'all' ? `<nav class="crumbs"><button type="button" data-folder="all">Library</button>${f ? World.path(f.id).slice(0, -1).map(p => `<span>›</span><button type="button" data-folder="${p.id}">${esc(nameOf(p))}</button>`).join('') : ''}</nav>` : ''}
-    <div class="head"><h2>${esc(title)}</h2><span class="hint">${plural(list.length, 'picture')}</span>
+    <div class="head"><h2>${f ? named(f, 26) : esc(title)}</h2><span class="hint">${countOf(list.map(o => o.video)) || '0 pictures'}</span>
       ${f ? `<button type="button" class="btn sm" data-world="${f.id}">${ic('log-in', 17)}Enter</button>` : ''}
       <button type="button" class="btn sm" data-do="pick" aria-pressed="${picking}">${picking ? 'Done' : 'Select'}</button></div>
-    ${subs.length || (folder === 'all' && (bare || trash)) ? `<div class="folders">${subs.map(c => fold1(c.id, face(c), esc(nameOf(c)), plural(count(c), 'picture'))).join('')}${folder === 'all' && bare && subs.length ? fold1('bare', icon('inbox'), 'Not in a category', plural(bare, 'picture')) : ''}${folder === 'all' && trash ? fold1('trash', icon('trash-2'), 'Trash', plural(trash, 'thing')) : ''}</div>` : ''}
+    ${subs.length || (folder === 'all' && (bare || trash || films)) ? `<div class="folders">${subs.map(c => fold1(c.id, face(c), faceName(c), plural(count(c), 'picture'))).join('')}${folder === 'all' && bare && subs.length ? fold1('bare', icon('inbox'), 'Not in a category', plural(bare, 'picture')) : ''}${folder === 'all' && films ? fold1('videos', icon('clapperboard'), 'Videos', plural(films, 'video')) : ''}${folder === 'all' && trash ? fold1('trash', icon('trash-2'), 'Trash', plural(trash, 'thing')) : ''}</div>` : ''}
     <div class="tools"><input type="search" id="lq" placeholder="Search names, tags, notes, properties" aria-label="Search" value="${esc(text)}">
       <select id="lsort" aria-label="Sort">${Object.entries({ new: 'Newest first', old: 'Oldest first', name: 'By name', date: 'By date taken' }).map(([k, v]) => `<option value="${k}" ${sort === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-    ${tags.length ? `<div class="tagrow">${tags.filter((t, i) => i < 40 || onTags.includes(t.tag)).map(t => `<button type="button" class="tagb" data-tag="${esc(t.tag)}" aria-pressed="${onTags.includes(t.tag)}">${esc(t.label)}<small>${t.pics.length}</small></button>`).join('')}</div>` : ''}
+    ${tags.length ? `<div class="tagrow">${tags.filter((t, i) => i < 40 || onTags.includes(t.tag)).map(t => `<button type="button" class="tagb" data-tag="${esc(t.tag)}" aria-pressed="${onTags.includes(t.tag)}">${mark(t.icon)}${esc(t.label)}<small>${t.pics.length}</small></button>`).join('')}</div>` : ''}
     ${!list.length ? `<div class="empty">${all.length ? '<p>Nothing matches here.</p>' : '<p>No pictures yet. Upload some, use a URL, or drop them anywhere in this window.</p>'}${all.length ? '' : `<button type="button" class="btn hot" data-do="add">${ic('image-plus')}Add pictures</button>`}</div>`
-      : `<div class="grid">${shown.map(o => `<button type="button" class="card" data-pic="${o.id}" ${mark(o)}>${thumb(o)}${picking ? `<span class="tick">${ic('check', 17)}</span>` : ''}<b>${esc(nameOf(o))}</b><small>${esc((o.tags || []).map(tagName).join(', ') || World.catsOf(o).map(c => c.name).join(', ')) || '&nbsp;'}</small></button>`).join('')}</div>`}
+      : `<div class="grid">${shown.map(o => `<button type="button" class="card" data-pic="${o.id}" ${state(o)}>${thumb(o)}${o.video ? PLAY : ''}${picking ? `<span class="tick">${ic('check', 17)}</span>` : ''}<b>${esc(nameOf(o))}</b><small>${esc((o.tags || []).map(tagName).join(', ') || World.catsOf(o).map(c => c.name).join(', ')) || '&nbsp;'}</small></button>`).join('')}</div>`}
     ${list.length > limit ? `<div class="empty"><button type="button" class="btn" data-do="more">Show more</button></div>` : ''}
   </div>
   ${picking ? `<div class="bulk"><b>${picked.size} selected</b><button type="button" class="btn sm" data-bulk="all">All</button>${picked.size ? `<button type="button" class="btn sm" data-bulk="tag">${ic('tag', 17)}Tag</button><button type="button" class="btn sm" data-bulk="cat">${ic('folder', 17)}Category</button><button type="button" class="btn sm" data-bulk="prop">${ic('sliders-horizontal', 17)}Property</button><button type="button" class="btn sm warn" data-bulk="del">${ic('trash-2', 17)}Delete</button>` : ''}</div>` : ''}`;
@@ -630,10 +704,10 @@ function drawTagList() {
   const order = l => l.sort((a, b) => tagSort === 'most' && b.pics.length - a.pics.length || a.name.localeCompare(b.name, undefined, { numeric: true })), fits = t => fold(t.name).includes(q), ib = (d, i, n) => `<button type="button" class="ib" ${d} aria-label="${n}" title="${n}">${ic(i)}</button>`;
   for (const id of tagsPicked) if (!all.some(t => t.id === id)) tagsPicked.delete(id);
   const names = parseTags(tagText).filter(n => !all.some(t => fold(t.name) === fold(n))); // typed names that do not exist yet
-  const row = t => `<li class="binrow"><button type="button" class="tl" ${tagPicking ? `data-pickrow="${t.id}" aria-pressed="${tagsPicked.has(t.id)}"` : `data-tagfolder="${esc(t.tag)}"`}>${tagPicking ? `<span class="tickb ${tagsPicked.has(t.id) ? 'on' : ''}">${tagsPicked.has(t.id) ? ic('check', 15) : ''}</span>` : ''}${swatch({ id: t.id, color: t.color, op: t.st?.op })}<span class="bt"><b>${esc(t.name)}</b><small>${plural(t.pics.length, 'picture')}</small></span><span class="few" aria-hidden="true">${t.pics.slice(-4).reverse().map(thumb).join('')}</span></button>
+  const row = t => `<li class="binrow"><button type="button" class="tl" ${tagPicking ? `data-pickrow="${t.id}" aria-pressed="${tagsPicked.has(t.id)}"` : `data-tagfolder="${esc(t.tag)}"`}>${tagPicking ? `<span class="tickb ${tagsPicked.has(t.id) ? 'on' : ''}">${tagsPicked.has(t.id) ? ic('check', 15) : ''}</span>` : ''}${swatch({ id: t.id, color: t.color, op: t.st?.op, icon: t.icon })}<span class="bt"><b>${esc(t.name)}</b><small>${plural(t.pics.length, 'picture')}</small></span><span class="few" aria-hidden="true">${t.pics.slice(-4).reverse().map(thumb).join('')}</span></button>
       ${tagPicking ? '' : ib(`data-tagcat="${t.id}"`, 'folder', `Category of ${esc(t.name)}`) + ib(`data-see="${t.id}"`, 'map-pin', `Show ${esc(t.name)} on its canvas`) + ib(`data-tagdel="${t.id}"`, 'trash-2', `Delete ${esc(t.name)}`)}</li>`;
   const mineOf = id => all.filter(t => t.cat === id), keep = new Set(tree.filter(([c]) => fold(c.name).includes(q) || mineOf(c.id).some(fits)).flatMap(([c]) => World.path(c.id).map(p => p.id)));
-  const groups = tree.filter(([c]) => keep.has(c.id)).map(([c, d]) => { const mine = mineOf(c.id), l = order(fold(c.name).includes(q) ? mine : mine.filter(fits)); return `<section class="tagset" style="--d:${d}"><div class="binrow seth"><button type="button" class="tl" data-world="${c.id}" aria-label="Enter ${esc(c.name)}">${face(c)}<span class="bt"><b>${esc(c.name)}</b><small>${mine.length ? plural(mine.length, 'tag') + ', ' : ''}${plural(World.picsIn(c.id).length, 'picture')}</small></span></button>${ib(`data-newin="${c.id}"`, 'plus', `New tag in ${esc(c.name)}`)}${ib(`data-cattags="${c.id}"`, 'list-checks', `Choose the tags of ${esc(c.name)}`)}${ib(`data-page="${c.id}"`, 'pencil-line', `Change ${esc(c.name)}`)}</div>${l.length ? `<ul class="binlist taglist">${l.map(row).join('')}</ul>` : ''}</section>`; }).join('');
+  const groups = tree.filter(([c]) => keep.has(c.id)).map(([c, d]) => { const mine = mineOf(c.id), l = order(fold(c.name).includes(q) ? mine : mine.filter(fits)); return `<section class="tagset" style="--d:${d}"><div class="binrow seth"><button type="button" class="tl" data-world="${c.id}" aria-label="Enter ${esc(c.name)}">${face(c)}<span class="bt"><b>${faceName(c)}</b><small>${mine.length ? plural(mine.length, 'tag') + ', ' : ''}${plural(World.picsIn(c.id).length, 'picture')}</small></span></button>${ib(`data-newin="${c.id}"`, 'plus', `New tag in ${esc(c.name)}`)}${ib(`data-cattags="${c.id}"`, 'list-checks', `Choose the tags of ${esc(c.name)}`)}${ib(`data-page="${c.id}"`, 'pencil-line', `Change ${esc(c.name)}`)}</div>${l.length ? `<ul class="binlist taglist">${l.map(row).join('')}</ul>` : ''}</section>`; }).join('');
   const alone = order(all.filter(t => !t.cat).filter(fits));
   el.innerHTML = `<div class="lib"><div class="head"><h2>Tags</h2><span class="hint">${all.length ? plural(all.length, 'tag') : ''}</span><button type="button" class="btn sm pri" data-do="newtag">${ic('plus', 17)}New tag</button><button type="button" class="btn sm" data-do="newcat">${ic('folder', 17)}New category</button>${all.length ? `<button type="button" class="btn sm" data-do="picktagrows" aria-pressed="${tagPicking}">${tagPicking ? 'Done' : 'Select'}</button>` : ''}</div>
     ${`<div class="tools"><input type="search" id="tq" placeholder="Find or create a tag" aria-label="Find or create a tag" autocomplete="off" enterkeyhint="done" value="${esc(tagText)}"><select id="tsort" aria-label="Sort">${Object.entries({ name: 'By name', most: 'Most pictures first' }).map(([k, v]) => `<option value="${k}" ${tagSort === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>`}
@@ -691,7 +765,7 @@ function drawDeck() {
     const list = named ? [t('namereset', 'refresh-cw', 'Reset', null, 'Put the name back'), t('delsel', 'trash-2', 'Hide', null, 'Hide the name')]
       : lock ? [fixedSpot ? null : t('lock', 'lock', 'Unlock'), pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), pics && t('tagsel', 'tag', 'Add tag', null, 'Add a tag')].filter(Boolean)
       : [t('several', 'list-checks', 'Several', MapView.several, 'Pick several things'), ...(!n ? [] : [
-        doors && o && t('goinsel', 'log-in', 'Enter'), lands && t('colour', 'palette', 'Colour'), lands && o && t('shapesel', 'blend', 'Shape', null, 'Edit the shape'), doors && o && t('coversel', 'image', 'Cover', null, 'Choose its cover'), tags && t('catsel', 'folder', 'Category', null, 'Choose the category'), tags && World.mode === 'tags' && t('ungroup', 'layout-grid', 'Take apart', null, 'Let its pictures stand alone'), lands && o && !(o.nn && o.name) && t('nameit', 'type', 'Name', null, 'Pick up its name'),
+        doors && o && t('goinsel', 'log-in', 'Enter'), lands && t('colour', 'palette', 'Colour'), lands && o && t('shapesel', 'blend', 'Shape', null, 'Edit the shape'), doors && o && t('coversel', 'image', 'Cover', null, 'Choose its cover'), tags && t('catsel', 'folder', 'Category', null, 'Choose the category'), tags && World.mode === 'tags' && t('ungroup', 'layout-grid', 'Take apart', null, 'Let its pictures stand alone'), (tags || doors) && !ids.includes(NONE) && t('iconsel', 'smile-plus', 'Icon', null, 'Choose an icon or an emoji'), lands && o && !(o.nn && o.name) && t('nameit', 'type', 'Name', null, 'Pick up its name'),
         pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), pics && t('tagsel', 'tag', 'Add tag', null, 'Add a tag'), solo && t('regroup', 'corner-down-right', 'Put back', null, 'Back on the shape of its tag'), t('fliph', 'flip-vertical-2', 'Mirror', null, 'Mirror left to right'), t('flipv', 'flip-horizontal-2', 'Flip', null, 'Flip upside down'), pics && t('dup', 'copy-plus', 'Copy', null, 'Duplicate'),
         t('front', 'bring-to-front', 'Front', null, 'Bring to front'), t('behind', 'send-to-back', 'Back', null, 'Send to back'), t('turnlock', 'rotate-cw', 'Turning', !MapView.turnLock, MapView.turnLock ? 'Turning is off' : 'Turning is on'), t('lock', 'lock-open', 'Lock', null, 'Lock in place'), t('delsel', 'trash-2', 'Delete')])].filter(Boolean);
     const tools = shapesOpen && pics ? `<div class="shapes">${shapeButtons(o ? o.shape || 'round' : '')}</div>` : `<div class="toolrow" style="--n:${list.length > 6 ? Math.ceil(list.length / 2) : Math.max(4, list.length)}">${list.join('')}</div>`;
@@ -802,7 +876,7 @@ async function duplicate() { // a new, separate picture object, next to the firs
   const made = [], l = MapView.sels.map(get).filter(o => o?.ref), at = { ...World.places() }, ids = [];
   for (const v of l) {
     const o = S.objs.get(v.ref), id = newId('P', S.objs), row = await dbGet('img', o.id), d = Math.min(v.w, v.h) * .15; if (!row && !linkOf(o)) continue;
-    if (row) await putImage(id, row.full, row.thumb); const spots = {}; if (v.parent) { const L = get(v.parent), [x, y] = toLocal(L, v.x + d, v.y + d), m = Math.sqrt(L.w * L.h); spots[v.parent] = { u: x / L.w, v: y / L.h, s: v.w / m, q: v.w / v.h, r: (v.r || 0) - (L.r || 0) }; } else at[id] = { ...(at[o.id] || {}), x: v.x + d, y: v.y + d, w: v.w, r: v.r || 0, l: undefined };
+    if (row) await putImage(id, row.full, row.thumb); if (o.video) { const film = await dbGet('img', o.id + '/v'); if (film) await putVideo(id, film.full); } const spots = {}; if (v.parent) { const L = get(v.parent), [x, y] = toLocal(L, v.x + d, v.y + d), m = Math.sqrt(L.w * L.h); spots[v.parent] = { u: x / L.w, v: y / L.h, s: v.w / m, q: v.w / v.h, r: (v.r || 0) - (L.r || 0) }; } else at[id] = { ...(at[o.id] || {}), x: v.x + d, y: v.y + d, w: v.w, r: v.r || 0, l: undefined };
     made.push({ ...o, id, spots, added: Date.now() }); ids.push(id);
   }
   if (!made.length) return; await save([...made, World.placed(at)]); MapView.select(ids.flatMap(id => World.of(id).slice(0, 1)).map(v => v.id));
@@ -812,8 +886,21 @@ const patchSel = fn => { MapView.flush(); return save(MapView.sels.map(get).filt
 const selRefs = () => [...new Set(MapView.sels.map(get).filter(Boolean).map(o => o.ref || o.id))];
 const insertShape = kind => kindHere() === 'cat' ? newCat(undefined, MapView.landShape(kind)) : newTag(MapView.landShape(kind));
 
+// Exploring, a tap on a tag (or on a value) brings it to the middle. Once it is
+// there, another tap opens its page.
+let centred = null;
+function centreOn(o) {
+  const v = MapView.view, there = centred && centred.id === o.id && centred.world === World.key && (performance.now() - centred.t < 900 || (Math.abs(v.x - centred.x) + Math.abs(v.y - centred.y)) * v.s < 6 && Math.abs(v.s / centred.s - 1) < .01);
+  if (there) return openPage(o.id);
+  const beside = !$('#panel').hidden && wide(); if (beside && openId !== o.id) openPage(o.id); else if (openId && !wide()) go('map');
+  const c = centred = { id: o.id, world: World.key, t: performance.now(), x: NaN, y: 0, s: 1 };
+  setTimeout(() => { MapView.show([get(o.id) || o], .72); setTimeout(() => Object.assign(c, { x: MapView.view.x, y: MapView.view.y, s: MapView.view.s }), noMotion() ? 0 : 760); }, beside ? 60 : 0);
+  if (!beside && !setting.get('knowsCentre')) { setting.set('knowsCentre', true); toast('Tap it again to open its page'); }
+}
+
 Object.assign(MapView.on, {
-  tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); if (o?.portal) throughPortal(o); else if (o) openPage(o.ref || o.id); else if (openId) go('map'); },
+  tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); const on = o?.ref && o.parent && Math.max(o.w, o.h) * MapView.view.s < 24 && get(o.parent); if (on?.group) o = on; // pictures too small to aim at: the tag is meant
+    if (o?.portal) throughPortal(o); else if (o?.group) centreOn(o); else if (o) openPage(o.ref || o.id); else if (openId) go('map'); },
   select: () => { queueMicrotask(followPick); shapesOpen = false; if (MapView.mode === 'arrange' && MapView.sels.length) setting.set('knowsHold', true); drawDeck(); },
   live: () => { const v = MapView.measure(), a = $('#szv'), b = $('#angv'); if (v && a && b) { a.textContent = v.size + '%'; b.textContent = v.angle + '°'; } },
   // dragging something over the trash button
@@ -840,7 +927,7 @@ function search() {
   const by = l => l.filter(o => words.every(w => fold(nameOf(o)).includes(w))).sort((a, b) => fold(nameOf(b)).startsWith(words[0]) - fold(nameOf(a)).startsWith(words[0]));
   const l = [...by(World.cats()).slice(0, 5), ...by(World.tags().map(t => World.tagObj(t.id))).slice(0, 5), ...World.data().pics.filter(o => { const h = hayOf(o); return words.every(w => h.includes(w)); }).slice(0, 8), ...by(live('entry')).slice(0, 4)].slice(0, 12);
   const what = o => o.t === 'cat' ? 'Category' + (o.parent ? ' in ' + pathName(o.parent) : '') : o.t === 'tagland' ? 'Tag' + (o.cat ? ' in ' + pathName(o.cat) : '') : o.t === 'entry' ? dbName(o.db) : (o.tags || []).map(tagName).join(', ') || World.catsOf(o).map(c => c.name).join(', ') || 'Not in a category';
-  hits.innerHTML = l.length ? l.map(o => `<li><button type="button" class="hit" data-find="${o.id}">${face(o)}<span><b>${esc(nameOf(o))}</b><small>${esc(what(o))}</small></span></button></li>`).join('') : '<li class="hint" style="padding:10px">Nothing found</li>';
+  hits.innerHTML = l.length ? l.map(o => `<li><button type="button" class="hit" data-find="${o.id}">${face(o)}<span><b>${faceName(o)}</b><small>${esc(what(o))}</small></span></button></li>`).join('') : '<li class="hint" style="padding:10px">Nothing found</li>';
   hits.hidden = false; hydrate(hits);
 }
 q.addEventListener('input', search); q.addEventListener('focus', search);
@@ -853,12 +940,12 @@ addEventListener('beforeinstallprompt', e => { e.preventDefault(); installer = e
 const syncLine = () => { const s = Sync.state; return { off: 'Only on this device', ok: 'Synced ' + new Date(s.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), busy: s.left ? `${s.text}, ${s.left} left` : 'Syncing…', offline: 'Offline. Changes are kept and sent later', wait: s.text, error: s.text }[s.mode]; };
 Sync.onstate = s => {
   const el = $('#sync'); el.innerHTML = ic(s.mode === 'off' || s.mode === 'offline' ? 'cloud-off' : 'cloud', 17) + `<span>${esc(s.mode === 'error' ? 'Sync needs you' : syncLine())}</span>`; el.classList.toggle('bad', s.mode === 'error');
-  $('#dot').hidden = s.mode !== 'error';
+  $('#dot').hidden = s.mode !== 'error'; if (openId && S.objs.get(openId)?.video && !S.have.has(openId + '/v')) drawPanel(); // whether it can be fetched may have changed
   const st = $('#syncstate'); if (st) { st.innerHTML = esc(syncLine()) + (s.left ? `<div class="bar"><i style="width:${Math.round(100 - 100 * s.left / s.total)}%"></i></div>` : ''); st.classList.toggle('bad', s.mode === 'error'); }
 };
 async function drawData() {
   const el = $('#v-data'); if (el.contains(document.activeElement) && document.activeElement.matches('input')) return;
-  const c = Sync.conf(), max = setting.get('max', 2048), pics = live('photo'), bytes = pics.reduce((a, o) => a + (o.bytes || 0), 0), app = matchMedia('(display-mode: standalone)').matches, file = location.protocol === 'file:';
+  const c = Sync.conf(), max = setting.get('max', 2048), pics = live('photo'), bytes = [...pics, ...live('asset')].reduce((a, o) => a + (o.bytes || 0) + (S.have.has(o.id + '/v') ? o.vbytes : 0), 0), app = matchMedia('(display-mode: standalone)').matches, file = location.protocol === 'file:';
   el.innerHTML = `<div class="cards">
   <div class="box"><h2>Sync between your devices</h2>
     ${c ? `<div class="state" id="syncstate"></div><p>Connected to <a href="https://github.com/${esc(c.repo)}" target="_blank" rel="noopener">${esc(c.repo)}</a>. Changes are sent a few seconds after you make them. The other device looks every 10 seconds while it is open, and each time you come back to it.</p>
@@ -868,35 +955,39 @@ async function drawData() {
       <li><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Create a key</a> (GitHub calls it a fine-grained token). Pick “Only select repositories”, choose that one, and under Permissions give <b>Contents: Read and write</b>.</li>
       <li>Paste both here, on each device.</li></ol>${connectForm()}`}
   </div>
-  <div class="box"><h2>Backup</h2><p>One zip file with every picture and all their properties. The pictures inside are normal files, sorted in folders by category.</p>
+  <div class="box"><h2>Backup</h2><p>One zip file with every picture and video on this device and all their properties. The files inside are normal files, sorted in folders by category.</p>
     <div class="acts"><button type="button" class="btn pri" data-do="backup">${ic('download')}Save a backup</button><button type="button" class="btn" data-do="restore">${ic('upload')}Restore a backup</button></div>
     <p>Restoring adds what is missing and keeps the newest version of everything.</p></div>
   <div class="box"><h2>Install as an app</h2>${app ? '<p>You are using the installed app.</p>' : file ? '<p>You opened the file directly, which is fine for trying it. To install it and to sync, put it online first.</p>' : installer ? `<p>It gets its own icon and window, and works without internet.</p><div class="acts"><button type="button" class="btn pri" data-do="install">${ic('smartphone')}Install</button></div>` : '<p>In Chrome or Edge, open the browser menu and choose “Install app” or “Add to home screen”. It then has its own icon and works without internet.</p>'}
     <p>Once installed on Android, this app appears in the Share menu, so you can send pictures here from your gallery.</p><p><a href="guide.html">Read the guide</a>. Version ${APP_VERSION}.</p></div>
-  <div class="box"><h2>Pictures</h2><div class="state">${plural(pics.length, 'picture')}, ${size(bytes)}. ${plural(World.tags().length, 'tag')}.</div>
+  <div class="box"><h2>Pictures and videos</h2><div class="state">${countOf(pics.map(o => o.video)) || 'No pictures yet'}, ${size(bytes)}. ${plural(World.tags().length, 'tag')}.</div>
     <label class="f">Size kept for new pictures<select id="max">${[[1400, 'Small, 1400 px'], [2048, 'Good, 2048 px'], [3000, 'Large, 3000 px'], [0, 'Original file']].map(([v, n]) => `<option value="${v}" ${v === max ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-    <p>GitHub recommends keeping a repository under 1 GB. At “Good”, that is very roughly 2,000 to 3,000 pictures.</p></div>
+    <p>GitHub recommends keeping a repository under 1 GB. At “Good”, that is very roughly 2,000 to 3,000 pictures. Videos fill it much faster: one minute from a phone is often 50 to 100 MB.</p>
+    <label class="ck"><input type="checkbox" id="vauto" ${setting.get('vauto', false) ? 'checked' : ''}>Get every video from my other devices by itself</label><p>Off: you see the still image, and get the video itself when you press its button. That saves data. Videos over 100 MB are never sent.</p></div>
   </div>`;
   Sync.onstate(Sync.state);
 }
 const connectForm = () => `<form id="connect" style="display:grid;gap:10px"><label class="f">Repository<input name="repo" required placeholder="yourname/picture-atlas-data" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(Sync.conf()?.repo || '')}"></label><label class="f">Key<input name="token" type="password" required placeholder="github_pat_…" autocomplete="off"></label><p class="hint">The key stays on this device.</p><p class="state bad" id="cerr" hidden></p><button class="btn pri">Connect</button></form>`;
-$('#v-data').addEventListener('change', e => { if (e.target.id === 'max') setting.set('max', +e.target.value); });
+$('#v-data').addEventListener('change', e => { if (e.target.id === 'max') setting.set('max', +e.target.value); if (e.target.id === 'vauto') { setting.set('vauto', e.target.checked); Sync.run(); } });
 $('#v-data').addEventListener('submit', async e => {
   e.preventDefault(); const f = new FormData(e.target), b = $('button', e.target), err = $('#cerr'); b.disabled = true; b.textContent = 'Connecting…'; err.hidden = true;
   try { await Sync.connect(f.get('repo'), f.get('token')); document.activeElement.blur(); drawData(); toast('Connected'); } catch (x) { err.textContent = x.message; err.hidden = false; b.disabled = false; b.textContent = 'Connect'; }
 });
 
 async function backup() {
-  const pics = [...S.objs.values()].filter(o => o.t === 'photo' && (!o.del || o.bin) && S.have.has(o.id)), parts = [];
+  const pics = [...S.objs.values()].filter(o => (o.t === 'photo' || o.t === 'asset') && (!o.del || o.bin) && S.have.has(o.id)), parts = [], loose = []; let held = 0;
+  const pack = () => { if (loose.length) parts.push(new Blob(loose.splice(0))); held = 0; }; // hand it over to the disk now and then, so memory stays free
   await new Promise(async (ok, no) => {
-    const z = new fflate.Zip((err, data, last) => { if (err) return no(err); parts.push(data); if (last) ok(); });
+    const z = new fflate.Zip((err, data, last) => { if (err) return no(err); loose.push(data); held += data.length; if (held > 3e7) pack(); if (last) { pack(); ok(); } });
     const add = (name, bytes) => { const f = new fflate.ZipPassThrough(name); z.add(f); f.push(bytes, true); };
     try {
       add('atlas.json', new TextEncoder().encode(JSON.stringify({ app: 'picture-atlas', version: 1, objects: [...S.objs.values()] }, null, 1)));
       for (const [i, o] of pics.entries()) {
         if (i % 20 === 0) toast(`Packing ${i} of ${pics.length}`);
-        const dir = o.del ? 'trash' : World.path(World.catsOf(o)[0]?.id).map(p => slug(nameOf(p))).join('/') || 'not-in-a-category', row = await dbGet('img', o.id);
+        const dir = o.del ? 'trash' : o.t === 'asset' ? 'covers-and-backgrounds' : World.path(World.catsOf(o)[0]?.id).map(p => slug(nameOf(p))).join('/') || 'not-in-a-category', row = await dbGet('img', o.id);
         add(`pictures/${dir}/${slug(nameOf(o))}_${o.id}.${o.ext || 'jpg'}`, new Uint8Array(await row.full.arrayBuffer()));
+        const film = o.video && await dbGet('img', o.id + '/v'); if (!film) continue;
+        const e = new fflate.ZipPassThrough(`pictures/${dir}/${slug(nameOf(o))}_${o.id}.${o.vext}`); z.add(e); for (let a = 0; a < film.full.size; a += 8e6) e.push(new Uint8Array(await film.full.slice(a, a + 8e6).arrayBuffer()), a + 8e6 >= film.full.size);
       }
       z.end();
     } catch (e) { no(e); }
@@ -905,15 +996,26 @@ async function backup() {
   a.download = `picture-atlas-${new Date().toLocaleDateString('en-CA')}.zip`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   toast('Backup saved in your downloads');
 }
+// Reads a zip file piece by piece, so a big one does not have to fit in memory.
+async function openZip(file) {
+  const at = async (a, n) => new DataView(await file.slice(a, a + n).arrayBuffer()), tail = Math.min(file.size, 66000), end = await at(file.size - tail, tail); let e = tail - 22; while (e >= 0 && end.getUint32(e, true) !== 0x06054b50) e--; if (e < 0) throw new Error('not a zip');
+  const n = end.getUint16(e + 10, true), dir = await at(end.getUint32(e + 16, true), end.getUint32(e + 12, true)), out = new Map(), text = new TextDecoder(); let p = 0;
+  for (let i = 0; i < n; i++) {
+    const how = dir.getUint16(p + 10, true), len = dir.getUint32(p + 20, true), nl = dir.getUint16(p + 28, true), from = dir.getUint32(p + 42, true), name = text.decode(new Uint8Array(dir.buffer, p + 46, nl)); p += 46 + nl + dir.getUint16(p + 30, true) + dir.getUint16(p + 32, true);
+    out.set(name.replace(/^.*?(?=atlas\.json$|pictures\/)/, ''), async type => { const h = await at(from, 30), a = from + 30 + h.getUint16(26, true) + h.getUint16(28, true), b = file.slice(a, a + len, type); if (!how) return b; return new Blob([fflate.inflateSync(new Uint8Array(await b.arrayBuffer()))], { type }); });
+  }
+  return out;
+}
 async function restore(file) {
   try {
-    const all = fflate.unzipSync(new Uint8Array(await file.arrayBuffer())), data = JSON.parse(new TextDecoder().decode(all['atlas.json']));
+    const all = await openZip(file), data = JSON.parse(await (await all.get('atlas.json')()).text());
     if (data.app !== 'picture-atlas') throw 0;
     const fresh = newer(S.objs, data.objects); let n = 0;
     await save(fresh, { remote: true }); // keep their original dates, so the newest version keeps winning
-    for (const [path, bytes] of Object.entries(all)) {
-      const m = /_(P-\w{5})\.(\w+)$/.exec(path); if (!m || S.have.has(m[1]) || !(o => o && (!o.del || o.bin))(S.objs.get(m[1]))) continue;
-      const full = new Blob([bytes], { type: MIME[m[2]] || 'image/jpeg' }); await putImage(m[1], full, (await shrink(full, 360, .8)).blob); n++;
+    for (const [path, read] of all) {
+      const m = /_([PA]-\w{5})\.(\w+)$/.exec(path), type = m && MIME[m[2]] || 'image/jpeg', film = /^video/.test(type); if (!m || S.have.has(m[1] + (film ? '/v' : '')) || !(o => o && (!o.del || o.bin))(S.objs.get(m[1]))) continue;
+      const full = new Blob([await (await read(type)).arrayBuffer()], { type }); if (film) { await putVideo(m[1], full); continue; }
+      await putImage(m[1], full, (await shrink(full, 360, .8)).blob); n++;
       if (n % 10 === 0) toast(`Restoring ${n} pictures`);
     }
     announce({ remote: false, ids: [] }); await upgrade(); toast(`Restored: ${plural(n, 'picture')} and ${plural(fresh.length, 'change')}`);
@@ -937,9 +1039,11 @@ const DO = {
   tagsel: () => { MapView.flush(); return addTags(selRefs()); }, catsel: () => pickTagCat(MapView.sels), coversel: () => pickCover(MapView.sels[0]),
   ungroup: async () => { const ids = MapView.sels, w = World.record(); MapView.setMode('explore'); await save([{ ...w, loose: [...new Set([...(w.loose || []), ...ids])] }]); MapView.showAll(); toast('Its pictures stand alone here. The tag stays', { undo: true }); },
   regroup: async () => { const at = { ...World.places() }; for (const id of selRefs()) if (at[id]) delete at[id]; MapView.setMode('explore'); await save([World.placed(at)]); toast('Back on the shape of its tag', { undo: true }); },
-  ascover: () => save([{ ...plainOf(World.id), cover: openId }]).then(() => toast(`Now the cover of ${World.nameOf(World.id)}`, { undo: true })),
-  asback: () => setBack({ pic: World.record().bg?.pic === openId ? null : openId }).then(() => { panelFor = null; drawPanel(); }),
-  backpic: async () => { const r = await pickPicture('Background picture', World.record().bg?.pic, [...new Set([...[...World.picsIn(World.id)].reverse(), ...[...World.data().pics].reverse()])]); if (r?.ids[0]) await setBack({ pic: r.ids[0] }); buildPaint(); }, backnone: () => setBack({ pic: null }).then(buildPaint),
+  ascover: () => save([{ ...plainOf(World.id), cover: openId }, ...leaveAsset(plainOf(World.id).cover, World.id)]).then(() => toast(`Now the cover of ${World.nameOf(World.id)}`, { undo: true })),
+  asback: () => (w => save([{ ...w, bg: { ...(w.bg || {}), pic: w.bg?.pic === openId ? null : openId } }, ...leaveAsset(w.bg?.pic, w.id)]))(World.record()).then(() => { panelFor = null; drawPanel(); }),
+  backpic: async () => { const now = World.record().bg?.pic, r = await chooseImage(`Background of ${esc(World.nameOf(World.id))}`, now, [...new Set([...[...World.picsIn(World.id)].reverse(), ...[...World.data().pics].reverse()])]), pic = r && (r.asset?.id || r.id); if (pic && pic !== now) { const w = World.record(); await save([...(r.asset ? [r.asset] : []), { ...w, bg: { ...(w.bg || {}), pic } }, ...leaveAsset(now, w.id)]); } buildPaint(); },
+  backnone: async () => { const w = World.record(); await save([{ ...w, bg: { ...w.bg, pic: null } }, ...leaveAsset(w.bg?.pic, w.id)]); buildPaint(); },
+  icon: () => pickIcon([openId]), iconsel: () => pickIcon(MapView.sels), getfilm: () => { Sync.getVideo(openId); panelFor = null; drawPanel(); },
   newprop: async () => { const o = plainOf(openId); await propWindow(null, onOf(o)); panelFor = null; drawPanel(); },
   maketags: makeTyped, picktagrows: () => { tagPicking = !tagPicking; tagsPicked.clear(); drawTagList(); }, alltagrows: () => { const l = tagRows(), every = l.every(id => tagsPicked.has(id)); l.forEach(id => every ? tagsPicked.delete(id) : tagsPicked.add(id)); drawTagList(); },
   cattagrows: () => pickTagCat([...tagsPicked]), deltagrows: () => deleteThings([...tagsPicked]),

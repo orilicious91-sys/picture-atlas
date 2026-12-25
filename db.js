@@ -30,13 +30,13 @@ const nameOf = o => o.t === 'tagland' ? World.tag(o.tag)?.label || o.name : tagN
 
 // ---- the columns of a database ---------------------------------------------------
 const BUILT = {
-  photo: [['$tags', 'Tags', 'relation', 'tagland', o => [...new Set((o.tags || []).map(t => tagId(tagKey(t))))]], ['$cats', 'Categories', 'relation', 'cat', o => World.catsOf(o).map(c => c.id)], ['$date', 'Date taken', 'date', null, o => o.date || ''], ['$added', 'Added', 'date', null, o => o.added > 1 ? new Date(o.added).toLocaleDateString('en-CA') : '']],
+  photo: [['$tags', 'Tags', 'relation', 'tagland', o => [...new Set((o.tags || []).map(t => tagId(tagKey(t))))]], ['$cats', 'Categories', 'relation', 'cat', o => World.catsOf(o).map(c => c.id)], ['$date', 'Date taken', 'date', null, o => o.date || ''], ['$added', 'Added', 'date', null, o => o.added > 1 ? new Date(o.added).toLocaleDateString('en-CA') : ''], ['$kind', 'Kind', 'text', null, o => o.video ? 'Video' : 'Picture']],
   tagland: [['$cat', 'Category', 'relation', 'cat', o => o.cat ? [o.cat] : []], ['$pics', 'Pictures', 'relation', 'photo', o => (World.tag(o.tag)?.pics || []).map(p => p.id)]],
   cat: [['$parent', 'Inside', 'relation', 'cat', o => o.parent && plainOf(o.parent) ? [o.parent] : []], ['$kids', 'Subcategories', 'relation', 'cat', o => World.kidsOf(o.id).map(c => c.id)], ['$ctags', 'Tags', 'relation', 'tagland', o => World.tags().filter(t => t.cat === o.id).map(t => t.id)], ['$pics', 'Pictures', 'relation', 'photo', o => World.picsIn(o.id).map(p => p.id)]]
 };
 function columnsOf(on) {
   const back = live('prop').filter(p => p.type === 'relation' && p.rel === on).map(p => ({ id: '~' + p.id, on, name: p.back || `${dbName(p.on)}, ${p.name}`, type: 'relation', rel: p.on, ro: true, from: p.id }));
-  return [...(BUILT[on] || []).map(([id, name, type, rel, read]) => ({ id, on, name, type, rel, read, ro: true, built: true })), ...propsOf(on), ...back];
+  return [...(BUILT[on] || []).filter(([id]) => id !== '$kind' || World.data().pics.some(o => o.video)).map(([id, name, type, rel, read]) => ({ id, on, name, type, rel, read, ro: true, built: true })), ...propsOf(on), ...back];
 }
 const columnOf = (on, id) => id ? columnsOf(on).find(c => c.id === id) || null : null;
 const iconOf = p => (TYPES[p.type] || TYPES.text)[1];
@@ -90,7 +90,7 @@ function cell(o, p) { // how a value looks in a table or on a page
   if (Array.isArray(v)) return v.slice(0, 6).map(x => `<span class="opt h-grey">${esc(x)}</span>`).join('') + (v.length > 6 ? `<span class="opt h-grey">+${v.length - 6}</span>` : '');
   if (p.type === 'link') return `<span class="lk">${esc(String(v).replace(/^https?:\/\/(www\.)?/, ''))}</span>`; return esc(plainText(v, p));
 }
-const mini = q => q.t === 'photo' ? thumb(q) : q.t === 'entry' ? `<i class="dotc" style="background:${World.first(q.db)}"></i>` : `<i class="dotc" style="background:${isHex(q.color) ? q.color : World.first(q.id)}"></i>`;
+const mini = q => q.t === 'photo' ? thumb(q) : q.icon ? mark(q.icon, 17) : q.t === 'entry' ? `<i class="dotc" style="background:${World.first(q.db)}"></i>` : `<i class="dotc" style="background:${isHex(q.color) ? q.color : World.first(q.id)}"></i>`;
 
 // ---- what the canvas asks: groups, scales, and changing a value by dragging ---------------
 const canGroup = p => !['link'].includes(p.type), noneOf = p => `No ${p.name.toLowerCase()}`;
@@ -232,7 +232,7 @@ function drawDb() {
   const pic = face, line = o => `<tr data-row="${o.id}" ${openId === o.id ? 'aria-current="true"' : ''}><td class="nm"><i class="grip" aria-hidden="true" title="Drag to move this line">${ic('grip-vertical', 16)}</i><button type="button" data-open="${o.id}" style="--d:${tree.get(o.id) || 0}">${pic(o)}<span>${esc(nameOf(o))}</span></button></td>${cols.map(p => `<td ${p.ro || ['rollup', 'formula'].includes(p.type) ? 'class="ro"' : ''}><button type="button" data-cell="${o.id}|${p.id}" aria-label="${esc(p.name)}">${cell(o, p)}</button></td>`).join('')}<td></td></tr>`;
   const rz = id => `<i class="rz" data-rz="${id}" title="Drag to change the width. Double-click to fit"></i>`, wide = ['$name', ...cols.map(p => p.id)].map(id => widthOf(c, id));
   const head = `<colgroup>${wide.map(w => `<col style="width:${w}px">`).join('')}<col></colgroup><thead><tr><th class="nm"><button type="button" data-head="$name">${ic('type', 16)}<span>Name</span>${arrow(c, '$name')}</button>${rz('$name')}</th>${cols.map(p => `<th data-col="${p.id}"><button type="button" data-head="${p.id}" title="${esc(p.name)}">${ic(iconOf(p), 16)}<span>${esc(p.name)}</span>${arrow(c, p.id)}</button>${rz(p.id)}</th>`).join('')}<th><button type="button" data-do="dbprop" aria-label="New property" title="New property">${ic('plus', 17)}</button></th></tr></thead>`;
-  const card = o => `<button type="button" class="card" data-open="${o.id}" data-row="${o.id}">${o.t === 'photo' ? thumb(o) : `<span class="cov" style="--k:${isHex(o.color) ? o.color : World.first(o.id)}"></span>`}<b>${esc(nameOf(o))}</b><span class="cv">${cols.filter(p => p.id !== c.group).map(p => cell(o, p)).filter(Boolean).slice(0, 3).join(' ')}</span></button>`;
+  const card = o => `<button type="button" class="card" data-open="${o.id}" data-row="${o.id}">${o.t === 'photo' ? thumb(o) + (o.video ? PLAY : '') : `<span class="cov" style="--k:${isHex(o.color) ? o.color : World.first(o.id)}"></span>`}<b>${esc(nameOf(o))}</b><span class="cv">${cols.filter(p => p.id !== c.group).map(p => cell(o, p)).filter(Boolean).slice(0, 3).join(' ')}</span></button>`;
   const title = x => `<h3 class="gh">${g.type === 'choice' || g.type === 'multi' ? x.v ? pill(g, x.v) : esc(x.label) : esc(x.label)}<small>${x.pics.length}</small></h3>`;
   const body = !rows.length && c.look !== 'board' ? `<div class="empty"><p>${rowsOf(dbOn).length ? 'Nothing matches.' : `No ${dbWord(dbOn).replace(/y$/, 'ie')}s yet.`}</p></div>` : c.look === 'board' && g ? `<div class="board">${groups.map((x, i) => `<section data-g="${i}">${title(x)}${x.pics.slice(0, 40).map(card).join('')}</section>`).join('')}</div>`
     : c.look === 'gallery' ? (groups ? groups.map((x, i) => title(x) + `<div class="grid" data-g="${i}">${x.pics.slice(0, dbLimit).map(card).join('')}</div>`).join('') : `<div class="grid">${shown.map(card).join('')}</div>`)

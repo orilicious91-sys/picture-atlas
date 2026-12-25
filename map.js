@@ -179,6 +179,10 @@ const MapView = (() => {
       else c.drawImage(img, -o.w / 2, -o.h / 2, o.w, o.h);
     } else { c.fillStyle = o.col || '#cfe3ea'; c.fillRect(-o.w / 2, -o.h / 2, o.w, o.h); }
     c.restore();
+    if (o.video && px > 34) { // a video: its first image, with a play sign
+      const r = clamp(m * .17, 7 / View.s, 34 / View.s); pen(o); c.beginPath(); c.arc(0, 0, r, 0, TAU); c.fillStyle = 'rgba(8,18,28,.62)'; c.fill();
+      c.beginPath(); c.moveTo(-r * .3, -r * .45); c.lineTo(r * .5, 0); c.lineTo(-r * .3, r * .45); c.closePath(); c.fillStyle = '#fff'; c.fill();
+    }
   }
 
   // Names appear when a place is big enough to read and fade out as you
@@ -201,6 +205,15 @@ const MapView = (() => {
     }
     labelSpot.set(p.id, { key, at: best, pts: p.pts }); return best;
   }
+  // the icon or emoji in front of a name, drawn once and kept
+  const marks = new Map();
+  function markOf(v, light) {
+    const key = v + (light ? 1 : 0); if (marks.has(key)) return marks.get(key); let done = null;
+    if (v.startsWith('i:')) {
+      const d = SYMBOLS[v.slice(2)]; if (d) { const i = new Image(); i.onload = () => { marks.set(key, i); redraw(); }; i.src = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="-2 -2 28 28" fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="${light ? 'rgba(10,16,30,.7)' : 'rgba(255,255,255,.92)'}" stroke-width="5.5">${d}</g><g stroke="${light ? '#fff' : '#0b2a3a'}" stroke-width="2.3">${d}</g></svg>`); }
+    } else { done = document.createElement('canvas'); done.width = done.height = 144; const x = done.getContext('2d'); x.font = '112px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = light ? '#fff' : '#0b2a3a'; x.fillText(v, 72, 78); }
+    marks.set(key, done); return done;
+  }
   function drawLabels(places, objs, counts) {
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
     const used = [], view = Math.min(W, H);
@@ -216,15 +229,16 @@ const MapView = (() => {
       const grow = (p.nk || 1) * (moving ? moving.w / moving.w0 : 1), turn = moving ? moving.r : p.nr || 0;
       let fs = (deep ? clamp(size * .12, 13, 21) : clamp(size * .135, 14, 30)) * grow;
       c.font = `italic 600 ${fs}px Fraunces, Georgia, serif`;
-      const room = p.w * View.s * .9; if (p.portal && c.measureText(p.name).width > room) { fs = Math.max(11, fs * room / c.measureText(p.name).width); c.font = `italic 600 ${fs}px Fraunces, Georgia, serif`; } // a long name stays inside its portal
-      const w = c.measureText(p.name).width, n = counts.get(p.id) || 0, box = [x - w / 2 - 6, y - fs * .7, w + 12, fs * (n ? 2.1 : 1.4)];
+      const room = p.w * View.s * .9, long = c.measureText(p.name).width + (p.icon ? fs * 1.35 : 0); if (p.portal && long > room) { fs = Math.max(11, fs * room / long); c.font = `italic 600 ${fs}px Fraunces, Georgia, serif`; } // a long name stays inside its portal
+      const lead = p.icon ? fs * 1.35 : 0, w = c.measureText(p.name).width + lead, n = counts.get(p.id) || 0, box = [x - w / 2 - 6, y - fs * .7, w + 12, fs * (n ? 2.1 : 1.4)];
       if (!mine && p.nx == null && used.some(u => box[0] < u[0] + u[2] && u[0] < box[0] + box[2] && box[1] < u[1] + u[3] && u[1] < box[1] + box[3])) { nameBox.delete(p.id); continue; }
       if (!moving) nameBox.set(p.id, { x: where[0], y: where[1], w: w / View.s, h: fs * 1.2 / View.s, r: turn });
       used.push(box); c.globalAlpha = a;
       const light = (p.portal && p.cover) || !isLight(opacityOf(p) < .4 ? ground() : tryFill?.ids.has(p.id) ? tryFill.color : colourOf(p));
       c.save(); c.translate(x, y); c.rotate(turn);
       c.strokeStyle = light ? 'rgba(10,16,30,.7)' : 'rgba(255,255,255,.92)'; c.fillStyle = light ? '#fff' : '#0b2a3a';
-      c.lineWidth = Math.min(5, fs * .3); c.strokeText(p.name, 0, 0); c.fillText(p.name, 0, 0);
+      c.lineWidth = Math.min(5, fs * .3); c.strokeText(p.name, lead / 2, 0); c.fillText(p.name, lead / 2, 0);
+      const sign = p.icon && markOf(p.icon, light); if (sign) c.drawImage(sign, -w / 2 - fs * .05, -fs * .64, fs * 1.2, fs * 1.2);
       if (n && size > (p.portal ? 110 : 90)) { c.font = `600 ${12 * Math.max(1, Math.min(grow, 1.6))}px Figtree, system-ui, sans-serif`; const t = n === 1 ? '1 picture' : n + ' pictures'; c.lineWidth = 4; c.strokeText(t, 0, fs * .95); c.fillText(t, 0, fs * .95); }
       c.restore(); c.globalAlpha = 1;
     }
@@ -379,9 +393,9 @@ const MapView = (() => {
   const showAll = quick => { const a = World.axes; if (a) return show([{ x: a.w / 2, y: a.h / 2, w: a.w + 160, h: a.h + 170, r: 0 }], .98, quick); const l = [...liveOn('place'), ...liveOn('photo')].filter(isPlaced); l.length ? show(l, .86, quick) : flyTo({ x: 0, y: 0, s: 1 }, quick); };
 
   // ---- fingers and mouse -------------------------------------------------
-  function hitPhoto(px, py) {
+  function hitPhoto(px, py, exact) { // a near miss counts too, unless exact
     const [x, y] = toMap(px, py);
-    for (const slack of [0, 8 / View.s]) for (let i = shown.length - 1; i >= 0; i--) {
+    for (const slack of exact ? [0] : [0, 8 / View.s]) for (let i = shown.length - 1; i >= 0; i--) {
       const o = at(shown[i]); if (!o || (o.back && !(mode === 'arrange' && sels.includes(o.id)))) continue;
       const [lx, ly] = toLocal(o, x, y);
       if (Math.abs(lx) <= o.w / 2 + slack && Math.abs(ly) <= o.h / 2 + slack) return o;
@@ -598,8 +612,8 @@ const MapView = (() => {
 
   function tap(px, py, t) {
     if (lastTap && t - lastTap.t < 320 && Math.hypot(lastTap.x - px, lastTap.y - py) < 24 && !lastTap.hit) { lastTap = null; const [x, y] = toMap(px, py), s = clamp(View.s * 2.2, S_MIN, S_MAX); return flyTo({ x: x - (px - W / 2) / s, y: y - (py - H / 2) / s, s }); }
-    const ph = hitPhoto(px, py), o = mode === 'arrange' ? hitAny(px, py) : ph || hitPlace(px, py);
-    lastTap = { x: px, y: py, t, hit: o?.t === 'photo' };
+    const ph = hitPhoto(px, py, mode !== 'arrange' && hitPlace(px, py)?.group), o = mode === 'arrange' ? hitAny(px, py) : ph || hitPlace(px, py);
+    lastTap = { x: px, y: py, t, hit: o?.t === 'photo' || !!o?.group };
     if (mode !== 'arrange') return cb.tap && cb.tap(o);
     if (several) { if (o) setSels(sels.includes(o.id) ? sels.filter(i => i !== o.id) : [...sels, o.id]); return; }
     if (ph && !sels.includes(ph.id) && sels.length && nearSel(px, py)) return setSels([ph.id]); // a picture on the shape you hold
@@ -608,7 +622,7 @@ const MapView = (() => {
   }
   function hover(px, py) {
     const h = hitHandle(px, py);
-    canvas.style.cursor = mode === 'draw' || (mode === 'shape' && shaping.tool !== 'pull') ? 'crosshair' : h ? (h === 'rot' ? 'grab' : 'pointer') : nearSel(px, py) ? 'move' : hitPhoto(px, py) || hitPlace(px, py)?.portal ? (mode === 'arrange' ? 'move' : 'pointer') : mode === 'arrange' && !byHold ? 'crosshair' : 'grab';
+    canvas.style.cursor = mode === 'draw' || (mode === 'shape' && shaping.tool !== 'pull') ? 'crosshair' : h ? (h === 'rot' ? 'grab' : 'pointer') : nearSel(px, py) ? 'move' : hitPhoto(px, py) || (o => o?.portal || o?.group)(hitPlace(px, py)) ? (mode === 'arrange' ? 'move' : 'pointer') : mode === 'arrange' && !byHold ? 'crosshair' : 'grab';
   }
   canvas.addEventListener('wheel', e => {
     e.preventDefault(); cancelAnimationFrame(tween); const raw = e.deltaY || e.deltaX, d = clamp(e.deltaMode === 1 ? raw * 30 : raw, -240, 240), p = spot(e);

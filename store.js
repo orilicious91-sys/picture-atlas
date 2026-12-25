@@ -2,7 +2,8 @@
 // store.js : where everything is kept, on this device.
 // The browser has a small database built in, called IndexedDB.
 //   objs   : one row per object (pictures, categories, tags, properties)
-//   img    : the picture files, { id, full, thumb }
+//   img    : the picture files, { id, full, thumb }. A video has two rows: its
+//            still image under its ID, and the video itself under ID/v
 //   shared : pictures sent here from Android's Share menu, waiting
 //   meta   : what the sync already knows about GitHub
 // ---------------------------------------------------------------
@@ -51,7 +52,7 @@ async function loadAll() {
   for (const o of await dbAll('objs')) S.objs.set(o.id, o);
   S.have = new Set(await dbKeys('img'));
   // files of pictures deleted for ever can go now; those in the trash stay
-  const old = [...S.have].filter(id => { const o = S.objs.get(id); return o?.del && !o.bin; });
+  const old = [...S.have].filter(id => { const o = S.objs.get(id.split('/')[0]); return o?.del && !o.bin; });
   if (old.length) { await dbDel('img', old); old.forEach(id => S.have.delete(id)); }
 }
 
@@ -109,13 +110,21 @@ async function forget(b) {
   const list = inBin().filter(o => b == null || o.bin.b === b), ids = new Set(list.map(o => o.id));
   await save(list.map(tomb), { undo: false });
   S.undo = S.undo.map(step => step.filter(o => !ids.has(o.id))).filter(step => step.length);
-  await dbDel('img', [...ids]); ids.forEach(id => S.have.delete(id)); return ids;
+  // covers and backgrounds you uploaded that nothing uses any more
+  const used = new Set([...S.objs.values()].filter(o => !o.del || o.bin).flatMap(o => [o.cover, o.bg?.pic])), idle = live('asset').filter(a => !used.has(a.id));
+  if (idle.length) { await save(idle.map(tomb), { undo: false }); idle.forEach(a => ids.add(a.id)); }
+  const files = [...ids].flatMap(id => [id, id + '/v']); await dbDel('img', files); files.forEach(id => S.have.delete(id)); return ids;
 }
 
 async function putImage(id, full, thumb) {
   await dbPut('img', [{ id, full, thumb }]);
   S.have.add(id);
   otherTabs && otherTabs.postMessage({ have: id });
+}
+
+async function putVideo(id, blob) {
+  await dbPut('img', [{ id: id + '/v', full: blob }]);
+  S.have.add(id + '/v'); otherTabs && otherTabs.postMessage({ have: id + '/v' });
 }
 
 // if the atlas is open in two windows on this device, they tell each other

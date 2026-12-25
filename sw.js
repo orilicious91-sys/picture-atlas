@@ -7,7 +7,7 @@
 // ---------------------------------------------------------------
 importScripts('version.js');
 const CACHE = 'picture-atlas-app-' + APP_VERSION;
-const FILES = ['./', 'index.html', 'style.css', 'version.js', 'icons.js', 'clipping.js', 'logic.js', 'formula.js', 'store.js', 'worlds.js', 'upgrade.js', 'map.js', 'sync.js', 'db.js', 'app.js', 'guide.html', 'manifest.webmanifest',
+const FILES = ['./', 'index.html', 'style.css', 'version.js', 'icons.js', 'symbols.js', 'clipping.js', 'logic.js', 'formula.js', 'store.js', 'worlds.js', 'upgrade.js', 'map.js', 'sync.js', 'db.js', 'app.js', 'guide.html', 'manifest.webmanifest',
   'vendor/fflate.js', 'vendor/figtree-latin-wght-normal.woff2', 'vendor/figtree-latin-ext-wght-normal.woff2', 'vendor/fraunces-latin-600-italic.woff2', 'vendor/fraunces-latin-ext-600-italic.woff2',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png'];
 

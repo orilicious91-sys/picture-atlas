@@ -56,7 +56,7 @@ const World = (() => {
     const names = new Map();
     for (const t of tags.values()) {
       const say = [...t.say].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0]?.[0]; t.word = t.st?.name && t.st.word ? t.st.word : say || t.st?.name || t.tag; // word: how it is written inside a picture
-      t.name = t.st?.name || tagName(t.word); t.cat = t.st?.cat && cats.has(t.st.cat) ? t.st.cat : null; t.color = isHex(t.st?.color) ? t.st.color : first(t.id); const n = fold(t.name); names.set(n, (names.get(n) || 0) + 1);
+      t.name = t.st?.name || tagName(t.word); t.cat = t.st?.cat && cats.has(t.st.cat) ? t.st.cat : null; t.icon = t.st?.icon || ''; t.color = isHex(t.st?.color) ? t.st.color : first(t.id); const n = fold(t.name); names.set(n, (names.get(n) || 0) + 1);
     }
     for (const t of tags.values()) t.label = names.get(fold(t.name)) > 1 ? `${t.name} (${t.cat ? cats.get(t.cat).name : 'no category'})` : t.name; // only when two tags share a name
     return known = { rev: S.rev, cats, kids, tags, pics, subs: new Map(), inside: new Map() };
@@ -143,7 +143,7 @@ const World = (() => {
     // the portals to the categories inside this one
     const loose = here === ROOT ? picsIn(NONE).length || looseTags() : 0;
     if (mode === 'home' || mode === 'cats') for (const c of [...kidsOf(here), ...(loose ? [record(NONE)] : [])]) {
-      const pics = picsIn(c.id), cover = c.cover === 'none' ? null : get(c.cover)?.t === 'photo' ? c.cover : pics[pics.length - 1]?.id || null;
+      const pics = picsIn(c.id), cover = c.cover === 'none' ? null : ['photo', 'asset'].includes(get(c.cover)?.t) ? c.cover : pics[pics.length - 1]?.id || null;
       const o = { props: {}, note: '', ...doorway(), ...c, name: c.name || nameOfWorld(c.id), ...(c.pts ? {} : doorway()), t: 'place', portal: true, tags: [], parent: null, free: true, cover, count: pics.length, color: isHex(c.color) ? c.color : c.id === NONE ? '#93a4b1' : first(c.id) };
       if (o.nx == null) o.nameAt = [0, .3]; lands.push({ o, pics: [], n: 1e6 });
     }
