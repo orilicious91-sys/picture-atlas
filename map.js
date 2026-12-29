@@ -344,6 +344,7 @@ const MapView = (() => {
     for (const o of pics) if (o.back) drawPhoto(o);
     for (const p of places) if (onScreen(p)) drawPlace(p, objs);
     for (const o of pics) if (!o.back) drawPhoto(o);
+    const close = looking && cb.front?.(), one = close && pics.find(o => o.id === close); if (one) drawPhoto(one); // the picture you zoomed in on is never covered by another
     drawLabels(places, objs, counts);
     if (World.axes) drawAxes(World.axes, true);
     if (drawing?.length) { c.setTransform(dpr, 0, 0, dpr, 0, 0); c.beginPath(); drawing.forEach(p => c.lineTo(...toScreen(...p))); if (act?.kind === 'loop') c.setLineDash([7, 6]); c.fillStyle = mode === 'shape' && shaping.tool === 'cut' ? 'rgba(255,106,77,.35)' : 'rgba(255,255,255,.35)'; c.fill(); c.strokeStyle = '#ff6a4d'; c.lineWidth = 2.5; c.lineCap = 'round'; c.stroke(); c.setLineDash([]); }
@@ -473,7 +474,9 @@ const MapView = (() => {
     refW = subject(true)?.w || 1; cb.select && cb.select(); redraw();
   }
   // hold anything (or right-click it) to pick it up, from anywhere
+  let looking = false; // view only: nothing can be picked up or changed
   function pickUp(o, p) {
+    if (looking) return;
     if (mode !== 'arrange') { mode = 'arrange'; byHold = true; }
     if (several || sels.includes(o.id)) { if (!sels.includes(o.id)) setSels([...sels, o.id]); } else setSels([o.id]);
     navigator.vibrate?.(15); if (p && !locked()) { grab('move', p); act.held = true; } else act = { kind: 'none', held: true };
@@ -515,7 +518,7 @@ const MapView = (() => {
       else act = { kind: 'pan' };
       if (act.kind === 'pan' || act.kind === 'loop') {
         const hit = hitAny(...p);
-        holdT = setTimeout(() => { if (fingers.size !== 1 || travel >= 8) return; const q = fingers.values().next().value; if (hit && get(hit.id)) { drawing = null; pickUp(get(hit.id), q); } else if (act.kind === 'pan') startLoop(q); }, 380);
+        holdT = setTimeout(() => { if (fingers.size !== 1 || travel >= 8) return; const q = fingers.values().next().value; if (hit && get(hit.id)) { drawing = null; pickUp(get(hit.id), q); } else if (act.kind === 'pan' && !looking) startLoop(q); }, 380);
       }
     } else if (fingers.size === 2) {
       const [a, b] = [...fingers.values()], mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
@@ -654,9 +657,10 @@ const MapView = (() => {
     on: cb, redraw, showAll, show, flyTo, box, zoom: f => zoomAt(W / 2, H / 2, f), center: () => [View.x, View.y], view: View,
     toScreen, get size() { return [W, H]; },
     get mode() { return mode; }, get sels() { return sels.filter(id => get(isName(id) ? id.slice(2) : id)); }, get several() { return several; }, get turnLock() { return turnLock; }, get locked() { return locked(); },
-    setMode(m) { flush(); mode = m; byHold = false; several = false; drawing = null; temp.clear(); canvas.style.cursor = ''; if (m !== 'arrange') setSels([]); else setSels(sels); },
+    get looking() { return looking; }, look(on) { this.setMode('explore'); looking = on; },
+    setMode(m) { flush(); mode = looking ? 'explore' : m; m = mode; byHold = false; several = false; drawing = null; temp.clear(); canvas.style.cursor = ''; if (m !== 'arrange') setSels([]); else setSels(sels); },
     select(id) { flush(); several = false; setSels(id ? [].concat(id) : []); },
-    hold(ids) { flush(); mode = 'arrange'; byHold = true; several = false; setSels([].concat(ids)); }, // pick up, and let go with a tap elsewhere
+    hold(ids) { if (looking) return; flush(); mode = 'arrange'; byHold = true; several = false; setSels([].concat(ids)); }, // pick up, and let go with a tap elsewhere
     get focus() { return mode === 'shape' ? shaping.id : sels.length === 1 ? sels[0].replace(NAME, '').split(/[@~]/)[0] : null; }, // the one thing being worked on
     holdName(id) { this.hold(NAME + id); },
     flip(sideways) { // mirror everything picked up, with whatever stands on it
