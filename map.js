@@ -132,11 +132,19 @@ const MapView = (() => {
     return isHex(mine) ? mine : document.documentElement.dataset.dark === '1' ? '#14202b' : '#eef1f4';
   }
   const ink = a => isLight(ground()) ? `rgba(11,42,58,${a})` : `rgba(255,255,255,${a})`; // a line that shows on it
+  let tryAt = null; // { x, y, z } while the background picture is being repositioned
+  // Where the background picture lies, in pixels of the canvas. bg.x and bg.y say which part you see (0 = its left or top edge,
+  // 1 = its right or bottom edge, a half = the middle), so the same choice works on a tall phone and on a wide screen. bg.z makes it bigger.
+  function backAt(v = tryAt) {
+    const bg = World.record().bg, z = v?.z ?? bg?.z ?? 1, img = bg?.pic && get(bg.pic) && Pics.pick(bg.pic, 1000 * z); if (!img) return null;
+    const k = Math.max(canvas.width / img.width, canvas.height / img.height) * z, w = img.width * k, h = img.height * k;
+    return { img, w, h, x: (canvas.width - w) * (v?.x ?? bg.x ?? .5), y: (canvas.height - h) * (v?.y ?? bg.y ?? .5) };
+  }
   let tryBack = null; // the strength of the background picture while its slider moves
   function drawBackground() {
     c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = ground(); c.fillRect(0, 0, canvas.width, canvas.height);
-    const bg = World.record().bg, img = bg?.pic && get(bg.pic) && Pics.pick(bg.pic, 1000); if (!img) return; // a picture behind everything, always filling the screen
-    const k = Math.max(canvas.width / img.width, canvas.height / img.height), w = img.width * k, h = img.height * k; c.globalAlpha = tryBack ?? bg.po ?? 1; c.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h); c.globalAlpha = 1;
+    const b = backAt(); if (!b) return; // a picture behind everything, always filling the screen
+    c.globalAlpha = tryBack ?? World.record().bg.po ?? 1; c.drawImage(b.img, b.x, b.y, b.w, b.h); c.globalAlpha = 1;
   }
 
   let tryFill = null; // the colour being tried on some places, before it is saved
@@ -656,11 +664,12 @@ const MapView = (() => {
     else if (e.key === '0') showAll();
   });
 
-  let first = true;
+  let first = true, fitLater = false; // fitLater: this world was opened while the canvas was hidden, so there was nothing to measure yet
   new ResizeObserver(([e]) => {
     W = e.contentRect.width; H = e.contentRect.height; if (!W) return;
     dpr = Math.min(window.devicePixelRatio || 1, 2.5); canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
     if (first) { first = false; cb.ready && cb.ready(); }
+    if (fitLater) { fitLater = false; showAll(true); }
     draw();
   }).observe(canvas);
   onChange(() => { stale = true; redraw(); });
@@ -683,7 +692,7 @@ const MapView = (() => {
     // go to another canvas; each remembers where you were
     setWorld(id, all) {
       this.setMode('explore'); clearTimeout(saveT); cancelAnimationFrame(tween); setting.set('view.' + World.key, { x: View.x, y: View.y, s: View.s });
-      World.enter(id, all); stale = true; nameBox.clear(); labelSpot.clear(); const v = setting.get('view.' + World.key); v && !World.axes ? Object.assign(View, v) : showAll(true); redraw();
+      World.enter(id, all); stale = true; nameBox.clear(); labelSpot.clear(); const v = setting.get('view.' + World.key); fitLater = false; if (v && !World.axes) Object.assign(View, v); else if (W) showAll(true); else fitLater = true; redraw();
     },
     refresh() { stale = true; nameBox.clear(); labelSpot.clear(); redraw(); },
     setSeveral(on) { flush(); several = on; cb.select && cb.select(); redraw(); },
@@ -691,7 +700,8 @@ const MapView = (() => {
     editShape(id) { shaping.id = id; shaping.tool = 'pull'; this.setMode('shape'); show([get(id)], .8); },
     get shaping() { return shaping; }, setTool(t) { shaping.tool = t; cb.select && cb.select(); redraw(); }, setReach(n) { shaping.reach = n; setting.set('reach', n); shaping.at = [W / 2, H * .4]; redraw(); clearTimeout(nudT); nudT = setTimeout(() => { shaping.at = null; redraw(); }, 700); },
     landShape, becomeShape(kind) { const o = get(shaping.id); return o && reshape(o.id, landShape(kind, o)); },
-    ground, tryColour(v) { tryColour = v; redraw(); }, tryBack(v) { tryBack = v; redraw(); }, tryFill(v) { tryFill = v; redraw(); }, tryEdge(v) { tryEdge = v; redraw(); },
+    ground, tryColour(v) { tryColour = v; redraw(); }, tryBack(v) { tryBack = v; redraw(); }, tryAt(v) { tryAt = v; redraw(); },
+    backBox(v) { const b = backAt(v); return b && { x: b.x / dpr, y: b.y / dpr, w: b.w / dpr, h: b.h / dpr, W, H }; }, tryFill(v) { tryFill = v; redraw(); }, tryEdge(v) { tryEdge = v; redraw(); },
     nudge, flush, reveal, setOpen() { redraw(); },
     measure() { const o = subject(); return o ? { size: Math.round(o.w / refW * 100), angle: ((Math.round((o.r || 0) * 180 / Math.PI) % 360) + 360) % 360 } : null; },
     setSize(pct) { const o = subject(); if (o) { nudge({ k: pct / 100 * refW / o.w }); flush(); } },

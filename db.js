@@ -129,18 +129,19 @@ function scaleOf(rows, p) {
 // ---- windows for choosing ------------------------------------------------------------
 // A list you tap in. Gives back { ids, made } (made = names typed that did not exist), or null.
 async function pickFrom(title, items, chosen = [], { one, create, hint, none, ok = 'Save' } = {}) {
-  let on = [...chosen], made = [], typed = '';
+  let on = [...chosen], made = [], typed = '', closed = openFor(items, on);
   const draw = d => {
-    const q = fold(typed.trim()), l = items.filter(i => fold(i.name).includes(q)), exact = items.some(i => fold(i.name) === q);
+    const q = fold(typed.trim()), l = items.filter(i => !i.off && fold(i.name).includes(q)), exact = items.some(i => fold(i.name) === q);
     $('.tpl', d).innerHTML = (create && q && !exact ? `<button type="button" class="newt" data-make>${ic('plus', 17)}<span>Create ${esc(typed.trim())}</span></button>` : '') + (made.length ? `<div class="chips">${made.map(n => `<button type="button" class="tagb" aria-pressed="true" data-unmake="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : '')
       + (none && !q ? `<button type="button" class="opl" data-none aria-pressed="${!on.length && !made.length}"><span>${esc(none)}</span></button>` : '')
-      + (l.length ? l.slice(0, 200).map(i => `<button type="button" class="opl" style="--d:${q ? 0 : i.d || 0}" data-item="${esc(i.id)}" aria-pressed="${on.includes(i.id)}">${i.icon || ''}<span>${i.html || esc(i.name)}</span>${on.includes(i.id) ? ic('check', 18) : ''}</button>`).join('') : q && create ? '' : '<p class="hint">Nothing here yet.</p>') + (l.length > 200 ? '<p class="hint">Type to find the others.</p>' : ''); hydrate(d);
+      + (l.length ? listRows(items, on, q, closed) : q && create ? '' : `<p class="hint">${q ? 'Nothing matches.' : 'Nothing here yet.'}</p>`); $('.foldall', d)?.remove(); if (!q) $('.findrow', d).insertAdjacentHTML('beforeend', foldAllBtn(items)); hydrate(d);
   };
-  const f = await ask(title, `${hint ? `<p class="hint">${hint}</p>` : ''}<input type="search" class="pfq" placeholder="${create ? 'Find or create' : 'Find'}" aria-label="${create ? 'Find or create' : 'Find'}" autocomplete="off"><div class="tpl list"></div>`, ok, { onopen(d) {
+  const f = await ask(title, `${hint ? `<p class="hint">${hint}</p>` : ''}<div class="findrow"><input type="search" class="pfq" placeholder="${create ? 'Find or create' : 'Find'}" aria-label="${create ? 'Find or create' : 'Find'}" autocomplete="off"></div><div class="tpl list"></div>`, ok, { onopen(d) {
     const q = $('.pfq', d), make = () => { const n = typed.trim(); if (!n) return; if (one) { on = []; made = [n]; } else made.push(n); typed = q.value = ''; draw(d); };
     draw(d); q.oninput = () => { typed = q.value; draw(d); };
     q.onkeydown = e => { if (e.key !== 'Enter' || !typed.trim()) return; e.preventDefault(); e.stopPropagation(); const hit = items.find(i => fold(i.name) === fold(typed.trim())); if (hit) { on = one ? [hit.id] : [...new Set([...on, hit.id])]; typed = q.value = ''; draw(d); } else if (create) make(); };
-    $('.tpl', d).onclick = e => { const b = e.target.closest('button'); if (!b) return; if ('make' in b.dataset) return make(); if ('none' in b.dataset) { on = []; made = []; } else if (b.dataset.unmake) made = made.filter(n => n !== b.dataset.unmake); else { const id = b.dataset.item; if (one) { on = on.includes(id) ? [] : [id]; made = []; } else on = on.includes(id) ? on.filter(x => x !== id) : [...on, id]; } const t = $('.tpl', d), y = t.scrollTop; draw(d); t.scrollTop = y; };
+    $('.tpl', d).onclick = e => { const b = e.target.closest('button'); if (!b) return; if ('make' in b.dataset) return make(); if (b.dataset.fold) { const id = b.dataset.fold, t = $('.tpl', d), y = t.scrollTop, no = !closed.has(id); setShut(id, no); no ? closed.add(id) : closed.delete(id); draw(d); t.scrollTop = y; return $(`[data-fold="${id}"]`, d)?.focus(); } if ('none' in b.dataset) { on = []; made = []; } else if (b.dataset.unmake) made = made.filter(n => n !== b.dataset.unmake); else { const id = b.dataset.item; if (one) { on = on.includes(id) ? [] : [id]; made = []; } else on = on.includes(id) ? on.filter(x => x !== id) : [...on, id]; } const t = $('.tpl', d), y = t.scrollTop; draw(d); t.scrollTop = y; };
+    $('.findrow', d).onclick = e => { const b = e.target.closest('[data-foldall]'); if (b) { foldAll(b.dataset.foldall); closed = new Set(shut); draw(d); } };
     if (matchMedia('(pointer: coarse)').matches) q.blur();
   } });
   return f ? { ids: on, made: typed.trim() && create && !items.some(i => fold(i.name) === fold(typed.trim())) ? [...made, typed.trim()] : made } : null;

@@ -57,7 +57,49 @@ const faceName = o => o.t === 'cat' && o.icon && coverOf(o) ? named(o) : esc(nam
 const realCat = id => isCat(id) && !SYSTEM.has(id) && !!plainOf(id);
 function catTree(id = null, d = 0, out = []) { for (const c of World.kidsOf(id)) { out.push([c, d]); catTree(c.id, d + 1, out); } return out; }
 const pathName = id => World.path(id).map(c => c.name).join(' › ') || World.nameOf(id);
-const catOptions = (now, none = 'No category', skip = new Set()) => `<option value="">${none}</option>` + catTree().filter(([c]) => !skip.has(c.id)).map(([c, d]) => `<option value="${c.id}" ${c.id === now ? 'selected' : ''}>${'\u2003'.repeat(d)}${c.icon && !c.icon.startsWith('i:') ? c.icon + ' ' : ''}${esc(c.name)}</option>`).join('');
+// Categories can be folded in every list where you choose one. Which ones are folded is remembered on this device.
+const shut = new Set(setting.get('shut', []));
+// t: in front of the ID stands for its group of tags in the window where you choose tags, which folds on its own
+const setShut = (id, on) => { on ? shut.add(id) : shut.delete(id); setting.set('shut', [...shut]); };
+function foldRows(l, closed = shut) { // l: things with an id and a depth d, in the order of the tree. Leaves out what is folded away
+  const out = []; let under = null; l.forEach((i, n) => { if (under && i.d > under.d) { under.inside.push(i.id); return; } under = null; const kids = (l[n + 1]?.d || 0) > (i.d || 0), v = { ...i, kids, shut: kids && closed.has(i.id), inside: [] }; out.push(v); if (v.shut) under = v; }); return out;
+}
+const foldBtn = (i, name) => i.kids ? `<button type="button" class="fold" data-fold="${i.id}" aria-expanded="${!i.shut}" aria-label="${i.shut ? 'Open' : 'Close'} ${esc(name)}">${ic('chevron-right', 18)}</button>` : '<span class="fold"></span>';
+const allShut = l => { const k = foldRows(l, new Set()).filter(i => i.kids); return k.length > 0 && k.every(i => shut.has(i.id)); };
+const foldAllBtn = l => l.some(i => i.d) ? (a => `<button type="button" class="foldall" data-foldall="${a ? 'open' : 'shut'}">${ic(a ? 'chevrons-up-down' : 'chevrons-down-up', 17)}${a ? 'Open all' : 'Close all'}</button>`)(allShut(l)) : '';
+const foldAll = how => { for (const id of [...shut]) if (!id.startsWith('t:')) shut.delete(id); if (how === 'shut') for (const [c] of catTree()) shut.add(c.id); setting.set('shut', [...shut]); };
+const above = (l, n) => { const out = []; let d = l[n].d || 0; for (let k = n - 1; k >= 0 && d; k--) if ((l[k].d || 0) < d) { d = l[k].d || 0; out.unshift(l[k]); } return out; };
+const openFor = (l, on) => { const c = new Set(shut); l.forEach((i, n) => { if (on.includes(i.id)) above(l, n).forEach(p => c.delete(p.id)); }); return c; }; // what is chosen is in sight when a window opens
+// the rows of a list you tap in; with depths it is a tree that folds, while searching it is flat and says where each one is
+function listRows(items, on, q, closed, max = 200) {
+  const tree = items.some(i => i.d), l = q ? items.map((i, n) => ({ ...i, n })).filter(i => !i.off && fold(i.name).includes(q)) : tree ? foldRows(items, closed) : items;
+  return l.slice(0, max).map(i => { const yes = on.includes(i.id), up = q && tree && !i.html ? above(items, i.n).map(p => p.name).join(' › ') : '', hid = (i.inside || []).filter(x => on.includes(x)).length, note = i.off ? i.off : up || (hid ? `${hid} chosen inside` : '');
+    const b = `<button type="button" class="opl" ${tree ? '' : `style="--d:${i.d || 0}"`} ${i.off ? `data-fold="${esc(i.id)}"` : `data-item="${esc(i.id)}" aria-pressed="${yes}"`}>${i.icon || ''}<span>${i.html || esc(i.name)}${note ? ` <small>${esc(note)}</small>` : ''}</span>${yes ? ic('check', 18) : ''}</button>`;
+    return tree && !q ? `<div class="oprow" style="--d:${i.d || 0}">${foldBtn(i, i.name)}${b}</div>` : b; }).join('') + (l.length > max ? '<p class="hint">Type to find the others.</p>' : '');
+}
+// one category, chosen inside a window that asks for other things too: a button that opens a list with a search box
+const catRowOf = c => `${mini({ ...c, color: hueOf(c) })}<span>${esc(c.name)}${c.parent ? ` <small>${esc(World.path(c.parent).map(p => p.name).join(' › '))}</small>` : ''}</span>`;
+const catField = (label, now, none = 'No category') => { const c = now && World.cats().find(c => c.id === now); return `<div class="catf" data-none="${esc(none)}"><b>${label}</b><input type="hidden" name="cat" value="${c ? c.id : ''}"><button type="button" class="catb" aria-expanded="false" aria-label="${label}">${c ? catRowOf(c) : `<span>${none}</span>`}${ic('chevron-right', 18)}</button><div class="catp" hidden><div class="findrow"><input type="search" class="cfq" placeholder="Find a category" aria-label="Find a category" autocomplete="off" enterkeyhint="done"></div><div class="tpl list"></div></div></div>`; };
+function drawCatField(box, closed) {
+  if (closed) box.closed = closed; const now = $('[name=cat]', box).value, q = fold($('.cfq', box).value.trim()), items = catItems(), l = $('.tpl', box), y = l.scrollTop, rows = listRows(items, now ? [now] : [], q, box.closed || shut), old = $('.foldall', box); old?.remove();
+  if (!q) $('.findrow', box).insertAdjacentHTML('beforeend', foldAllBtn(items));
+  l.innerHTML = (q ? '' : `<button type="button" class="opl" data-item="" aria-pressed="${!now}"><span>${box.dataset.none}</span>${now ? '' : ic('check', 18)}</button>`) + (rows || '<p class="hint">No category matches.</p>'); l.scrollTop = y;
+}
+function openCatField(box, on) {
+  const b = $('.catb', box); $('.catp', box).hidden = !on; b.setAttribute('aria-expanded', on); if (!on) return; $('.cfq', box).value = ''; drawCatField(box, openFor(catItems(), [$('[name=cat]', box).value])); if (matchMedia('(pointer: fine)').matches) $('.cfq', box).focus(); $('.tpl [aria-pressed=true]', box)?.scrollIntoView({ block: 'nearest' });
+}
+function setCatField(box, id) { $('[name=cat]', box).value = id; const c = World.cats().find(c => c.id === id); $('.catb', box).innerHTML = (c ? catRowOf(c) : `<span>${box.dataset.none}</span>`) + ic('chevron-right', 18); openCatField(box, false); $('.catb', box).focus(); }
+document.addEventListener('input', e => { if (e.target.matches('.cfq')) drawCatField(e.target.closest('.catf')); });
+document.addEventListener('keydown', e => { // Enter takes the first one found
+  if (e.key !== 'Enter' || !e.target.matches?.('.cfq')) return; e.preventDefault(); e.stopPropagation(); const box = e.target.closest('.catf'), hit = e.target.value.trim() && $('.tpl [data-item]', box); if (hit) setCatField(box, hit.dataset.item);
+}, true);
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b?.isConnected) return; const box = b.closest('.catf'), d = b.dataset; // not connected: its own window already dealt with it
+  if (box) { if (b.matches('.catb')) return openCatField(box, $('.catp', box).hidden); if (d.foldall) { foldAll(d.foldall); return drawCatField(box, new Set(shut)); } if (d.fold) { const on = !box.closed.has(d.fold); setShut(d.fold, on); on ? box.closed.add(d.fold) : box.closed.delete(d.fold); drawCatField(box); return $(`[data-fold="${d.fold}"]`, box)?.focus(); } if ('item' in d) setCatField(box, d.item); return; }
+  if (b.closest('dialog') || !(d.fold || d.foldall)) return; // the lists on the pages: library, tags and the overview
+  if (d.foldall) foldAll(d.foldall); else setShut(d.fold, !shut.has(d.fold));
+  const at = b.closest('#v-library,#v-taglist,#panel'); if (at?.id === 'v-library') drawLibrary(); else if (at?.id === 'v-taglist') drawTagList(); else if (at) drawOverview(at); $(d.fold ? `[data-fold="${d.fold}"]` : '[data-foldall]', at)?.focus();
+});
 const catItems = (skip = new Set()) => catTree().filter(([c]) => !skip.has(c.id)).map(([c, d]) => ({ id: c.id, name: c.name, d, icon: mini({ ...c, color: hueOf(c) }) }));
 // a window with a few big buttons; gives back the one you chose
 async function choose(title, options, hint = '') { const f = await ask(title, `${hint ? `<p class="hint">${hint}</p>` : ''}<div class="start">${options.filter(Boolean).map(([v, i, b, s]) => `<button value="${v}">${ic(i)}<span><b>${b}</b>${s ? `<small>${s}</small>` : ''}</span></button>`).join('')}</div><div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true }); return f?.choice || null; }
@@ -74,10 +116,10 @@ function wordFor(name) { // the tag you mean when you type this name
 }
 function pickList(chosen, typed) {
   const q = fold(typed.trim()), on = new Set(chosen.map(tagKey)), all = World.tags().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-  const chip = (w, n) => `<button type="button" class="tagb" data-pickt="${esc(w)}" aria-pressed="${on.has(tagKey(w))}">${mark(World.tag(tagKey(w))?.icon)}${esc(n)}</button>`, group = (title, list, whole) => list.length ? `<div class="pg"><h4>${title}${whole && !q ? `<button type="button" data-pickset>${list.every(([w]) => on.has(tagKey(w))) ? 'None' : 'All'}</button>` : ''}</h4><div class="chips">${list.map(([w, n]) => chip(w, n)).join('')}</div></div>` : '';
+  const chip = (w, n) => `<button type="button" class="tagb" data-pickt="${esc(w)}" aria-pressed="${on.has(tagKey(w))}">${mark(World.tag(tagKey(w))?.icon)}${esc(n)}</button>`, group = (title, list, whole) => { const no = whole && !q && shut.has('t:' + whole), n = no ? list.filter(([w]) => on.has(tagKey(w))).length : 0; return list.length ? `<div class="pg"><h4>${whole && !q ? foldBtn({ id: 't:' + whole, kids: true, shut: no }, title) : ''}${title}${no ? `<small>${n ? n + ' chosen' : list.length}</small>` : ''}${whole && !no && !q ? `<button type="button" data-pickset>${list.every(([w]) => on.has(tagKey(w))) ? 'None' : 'All'}</button>` : ''}</h4>${no ? '' : `<div class="chips">${list.map(([w, n]) => chip(w, n)).join('')}</div>`}</div>` : ''; };
   const fits = t => fold(t.name).includes(q), pair = t => [t.word, t.name], fresh = chosen.filter(w => !World.tag(tagKey(w))).map(w => [w, tagName(w)]), words = parseTags(typed).filter(n => !all.some(t => fold(t.name) === fold(n)) && !fresh.some(([, m]) => fold(m) === fold(n)));
   let h = words.length ? `<button type="button" class="newt" data-newt="${esc(words.join(','))}">${ic('plus', 17)}<span>Create ${esc(words.join(', '))}</span></button>` : ''; h += group('New', fresh);
-  const tree = catTree(); for (const [c] of tree) { const l = all.filter(t => t.cat === c.id); h += group(esc(pathName(c.id)), (fold(c.name).includes(q) ? l : l.filter(fits)).map(pair), true); }
+  const tree = catTree(); for (const [c] of tree) { const l = all.filter(t => t.cat === c.id); h += group(esc(pathName(c.id)), (fold(c.name).includes(q) ? l : l.filter(fits)).map(pair), c.id); }
   h += group(tree.length ? 'No category' : '', all.filter(t => !t.cat && fits(t)).map(pair));
   return h || `<p class="hint">${all.length ? 'No tag matches.' : 'No tags yet. Type a name to create your first one.'}</p>`;
 }
@@ -94,8 +136,9 @@ document.addEventListener('keydown', e => { // Enter in the search box takes wha
   e.preventDefault(); e.stopPropagation(); const box = e.target.closest('.tagpick'); repick(box, parseTags([$('[type=hidden]', box).value, ...parseTags(e.target.value).map(wordFor)].join(',')));
 }, true);
 document.addEventListener('click', e => {
-  const b = e.target.closest('[data-pickt],[data-pickset],[data-newt]'); if (!b) return;
+  const b = e.target.closest('[data-pickt],[data-pickset],[data-newt],.tagpick [data-fold]'); if (!b) return;
   const box = b.closest('.tagpick'), now = parseTags($('[type=hidden]', box).value), d = b.dataset;
+  if (d.fold) { setShut(d.fold, !shut.has(d.fold)); repick(box, null, true); return $(`[data-fold="${d.fold}"]`, box)?.focus(); }
   if (d.pickt) { const k = tagKey(d.pickt), has = now.some(t => tagKey(t) === k); return repick(box, has ? now.filter(t => tagKey(t) !== k) : [...now, d.pickt]); }
   if (d.newt) return repick(box, parseTags([...now, ...parseTags(d.newt).map(wordFor)].join(',')));
   const all = $$('[data-pickt]', b.closest('.pg')).map(x => x.dataset.pickt), off = all.every(t => now.some(x => tagKey(x) === tagKey(t))), ks = new Set(all.map(tagKey)); repick(box, off ? now.filter(t => !ks.has(tagKey(t))) : parseTags([...now, ...all].join(',')));
@@ -111,7 +154,7 @@ const lookFrom = s => s ? { pts: s.pts, w: s.w, h: s.h, cor: !!s.cor, form: s.fo
 
 async function newCat(parent, s) {
   if (parent === undefined) parent = realCat(World.id) ? World.id : null;
-  const f = await ask('New category', `${nameField('Name', 'Season')}${catTree().length ? `<label class="f">Inside<select name="cat">${catOptions(parent, 'Nothing, it is a main category')}</select></label>` : ''}<p class="hint">It becomes a portal. Its canvas shows every picture that has one of its tags.</p>`, 'Create'), name = f?.get('name').replace(/\s+/g, ' ').trim(); if (!name) return;
+  const f = await ask('New category', `${nameField('Name', 'Season')}${catTree().length ? catField('Inside', parent, 'Nothing, it is a main category') : ''}<p class="hint">It becomes a portal. Its canvas shows every picture that has one of its tags.</p>`, 'Create'), name = f?.get('name').replace(/\s+/g, ' ').trim(); if (!name) return;
   const up = f.get('cat') || null, twin = World.kidsOf(up).find(c => fold(c.name) === fold(name)); if (twin) { toast(`${twin.name} already exists there`); return locate(twin.id); }
   const id = newId('C', S.objs), here = view === 'map' && (up || ROOT) === World.id;
   await save([{ id, t: 'cat', name, parent: up, note: '', props: {}, added: Date.now(), ...lookFrom(s) }, ...(here ? spotFor(id, s) : [])]);
@@ -119,7 +162,7 @@ async function newCat(parent, s) {
 }
 async function newTag(s, cat) {
   const inside = view === 'map' && realCat(World.id); if (cat === undefined) cat = inside ? World.id : null;
-  const f = await ask('New tag', `${nameField('Name', 'golden hour')}${catTree().length ? `<label class="f">Category<select name="cat">${catOptions(cat)}</select></label>` : ''}`, 'Create'), name = parseTags(f?.get('name'))[0]; if (!name) return;
+  const f = await ask('New tag', `${nameField('Name', 'golden hour')}${catTree().length ? catField('Category', cat) : ''}`, 'Create'), name = parseTags(f?.get('name'))[0]; if (!name) return;
   cat = f.get('cat') || null; const twins = World.tags().filter(t => fold(t.name) === fold(name)), same = twins.find(t => t.cat === cat); let word = name;
   if (same) { toast(`${same.name} already exists there`); return locate(same.id); }
   if (twins.length) {
@@ -167,11 +210,12 @@ async function tagToCat(ids) {
 // ---- shortcuts: a portal to a category or a tag that is somewhere else --------------------
 const wayName = id => isTag(id) ? World.tagObj(id)?.name || 'Untitled' : World.nameOf(id);
 function linkItems(skip, id) { // every category with its own tags under it, then the tags without a category
-  const cats = catTree().filter(([c]) => c.id !== id), of = cat => World.tags().filter(t => t.cat === cat).sort((a, b) => a.name.localeCompare(b.name)), item = (t, d, more) => ({ id: t.id, name: t.name, d, html: `${esc(t.name)} <small>${more}</small>`, icon: mini({ id: t.id, color: t.color, icon: t.icon }) });
-  return [...cats.flatMap(([c, d]) => [...(skip.has(c.id) ? [] : catItems(skip).filter(i => i.id === c.id)), ...of(c.id).map(t => item(t, d + 1, 'tag in ' + esc(c.name)))]), ...(id === NONE ? [] : of(null).map(t => item(t, 0, 'tag without a category')))];
+  const of = cat => cat === id ? [] : World.tags().filter(t => t.cat === cat).sort((a, b) => a.name.localeCompare(b.name)), item = (t, d, more) => ({ id: t.id, name: t.name, d, html: `${esc(t.name)} <small>${more}</small>`, icon: mini({ id: t.id, color: t.color, icon: t.icon }) }), cats = catItems();
+  const l = [...cats.flatMap(c => [skip.has(c.id) ? { ...c, off: c.id === id ? 'you are here' : 'already here' } : c, ...of(c.id).map(t => item(t, c.d + 1, 'tag in ' + esc(c.name)))]), ...(id === NONE ? [] : of(null).map(t => item(t, 0, 'tag without a category')))];
+  for (let k = l.length - 1; k >= 0; k--) if (l[k].off && !((l[k + 1]?.d || 0) > l[k].d)) l.splice(k, 1); return l; // one that cannot be chosen is only shown above the things inside it
 }
 async function pickLinks(id) {
-  const w = World.record(id), was = World.linksOf(id), skip = new Set([id, ...World.kidsOf(id === ROOT ? null : id).map(c => c.id)]), items = linkItems(skip, id); if (!items.length) return toast('There is no other category or tag yet');
+  const w = World.record(id), was = World.linksOf(id), skip = new Set([id, ...World.kidsOf(id === ROOT ? null : id).map(c => c.id)]), items = linkItems(skip, id); if (!items.some(i => !i.off)) return toast('There is no other category or tag yet');
   const r = await pickFrom(`Shortcuts in ${esc(World.nameOf(id))}`, items, was, { hint: 'Choose categories, or tags of other categories. They stay where they are. You get a portal to them here.' }); if (!r) return;
   const fresh = r.ids.filter(x => !was.includes(x)), here = view === 'map' && World.id === id && !World.all, next = { ...w, links: r.ids }; if (!fresh.length && r.ids.length === was.length) return;
   if (here && fresh.length) { // beside what is already there, so nothing has to move
@@ -221,14 +265,27 @@ async function addAsset(file) {
   const { full, thumb: th, ...info } = await readPicture(file), id = newId('A', S.objs); await putImage(id, full, th); delete info.date;
   return { id, t: 'asset', name: (file.name || 'Picture').replace(/\.[^.]+$/, ''), hash, ...info, added: Date.now() };
 }
+// one picture from the internet, for a cover or a background: a copy if the website allows it, otherwise only its address
+async function assetFromUrl(title) {
+  let got = null, now = '', timer;
+  const f = await ask(title, `<label class="f">Address of the picture<input name="url" inputmode="url" placeholder="https://…" autocapitalize="off" autocomplete="off" spellcheck="false"></label><p class="hint" id="urlhelp">To get an address, hold your finger on a picture (or right-click it) and copy the image address.</p><div class="urlone" aria-live="polite"></div>`, 'Use it', { onopen(d) {
+    const box = $('[name=url]', d), out = $('.urlone', d), ok = $('[data-ok]', d); ok.disabled = true;
+    const paint = g => { got = g?.done && !g.bad ? g : null; ok.disabled = !got; $('#urlhelp', d).hidden = !!g; out.innerHTML = g ? `${g.show ? `<img src="${esc(g.show)}" alt="" referrerpolicy="no-referrer">` : ''}<p class="hint">${urlNote(g)}</p>` : ''; };
+    const look = () => { const u = findUrls(box.value)[0] || ''; if (u && u === now && got) { ok.disabled = false; return; } now = u; if (!u) return paint(box.value.trim() ? { done: true, bad: 'none' } : null); paint({}); lookAt(u).then(g => { if (u === now && out.isConnected) paint({ ...g, done: true }); }); };
+    box.oninput = () => { ok.disabled = true; clearTimeout(timer); timer = setTimeout(look, 350); }; box.focus();
+  } });
+  clearTimeout(timer); if (!f || !got) return null; const g = got;
+  if (g.link) return live('asset').find(a => a.link === g.link) || { id: newId('A', S.objs), t: 'asset', name: g.name, link: g.link, iw: g.w, ih: g.h, ar: g.w / g.h, added: Date.now() };
+  try { const a = await addAsset(g.file); return S.objs.has(a.id) ? a : { ...a, name: g.name, ...(g.src ? { src: g.src } : {}) }; } finally { URL.revokeObjectURL(g.show); }
+}
 // gives { asset } for an uploaded one, { id } for a picture, or whatever else was chosen
 async function chooseImage(title, now, pics, more = []) {
   let file = null; const old = live('asset').filter(a => a.id !== now);
-  const c = await new Promise(done => ask(title, `<div class="start"><button type="button" data-one>${ic('upload')}<span><b>Upload a picture only for this</b><small>It is not added to your pictures.</small></span></button>${pics.length ? `<button value="mine">${ic('images')}<span><b>Choose one of your pictures</b></span></button>` : ''}${old.length ? `<button value="old">${ic('image')}<span><b>Uploaded before</b><small>${plural(old.length, 'cover')} or background${old.length === 1 ? '' : 's'} used elsewhere.</small></span></button>` : ''}${more.map(([v, i, b, s]) => `<button value="${v}">${ic(i)}<span><b>${b}</b>${s ? `<small>${s}</small>` : ''}</span></button>`).join('')}</div><div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true, onopen(d) {
+  const c = await new Promise(done => ask(title, `<div class="start"><button type="button" data-one>${ic('upload')}<span><b>Upload a picture only for this</b><small>It is not added to your pictures.</small></span></button><button value="url">${ic('link')}<span><b>Use a URL</b><small>Paste the address of a picture on the internet.</small></span></button>${pics.length ? `<button value="mine">${ic('images')}<span><b>Choose one of your pictures</b></span></button>` : ''}${old.length ? `<button value="old">${ic('image')}<span><b>Used before</b><small>${plural(old.length, 'cover')} or background${old.length === 1 ? '' : 's'} used elsewhere.</small></span></button>` : ''}${more.map(([v, i, b, s]) => `<button value="${v}">${ic(i)}<span><b>${b}</b>${s ? `<small>${s}</small>` : ''}</span></button>`).join('')}</div><div class="btns"><button class="btn" value="no">Cancel</button></div>`, '', { bare: true, onopen(d) {
     $('[data-one]', d).onclick = () => { const i = $('#onepic'); i.value = ''; i.onchange = () => { file = i.files[0]; d.close('file'); }; i.click(); };
   } }).then(f => done(f?.choice || null)));
   if (!c) return null;
-  if (c === 'file') { if (!file) return null; try { return { asset: await addAsset(file) }; } catch (e) { console.warn(e); toast(e?.name === 'QuotaExceededError' ? 'This device is out of space' : 'This picture could not be opened'); return null; } }
+  if (c === 'file' || c === 'url') { if (c === 'file' && !file) return null; try { const asset = c === 'url' ? await assetFromUrl(title) : await addAsset(file); return asset && { asset }; } catch (e) { console.warn(e); toast(e?.name === 'QuotaExceededError' ? 'This device is out of space' : 'This picture could not be opened'); return null; } }
   if (c === 'mine' || c === 'old') { const r = await pickPicture(title, now, c === 'old' ? old : pics); return r?.ids[0] ? { id: r.ids[0] } : null; }
   return { other: c };
 }
@@ -292,7 +349,7 @@ async function addFiles(files, dest = currentCat()) {
   prev.forEach(URL.revokeObjectURL);
   if (f) await addItems(files.map(file => ({ file })), f);
 }
-const whereAndTags = dest => `${catTree().length ? `<label class="f">Category<select name="cat">${catOptions(dest)}</select></label>` : ''}
+const whereAndTags = dest => `${catTree().length ? catField('Category', dest) : ''}
     ${tagPick('tags', currentTag(), 'Tags for all of them')}`;
 
 // The two ways to add: a file from this device, or the address of a picture online.
@@ -340,6 +397,7 @@ async function lookAt(url) {
   if (!data) try { const i = await loadUrl(url); return { link: url, name, w: i.naturalWidth || 1000, h: i.naturalHeight || 1000, show: url }; } catch (_) { }
   return { bad: navigator.onLine ? 'none' : 'offline' };
 }
+const urlNote = g => !g.done ? 'Looking for the picture…' : g.bad === 'page' ? 'This address opens a web page, not a picture. Copy the address of the picture itself.' : g.bad === 'offline' ? 'You are offline.' : g.bad ? 'No picture found here. If it opens a web page, copy the address of the picture itself.' : g.link ? `${g.w} × ${g.h} px. This website does not allow a copy, so the picture will be shown from there. It needs internet, and disappears if the website removes it.` : `${g.w} × ${g.h} px. A copy will be kept in your atlas.`;
 async function addUrls(start = '', dest = currentCat()) {
   const seenUrls = new Map(); let now = [], timer;
   const f = await ask('Add from a URL', `<label class="f">Address of the picture<textarea name="urls" rows="3" placeholder="https://…" autocapitalize="off" autocomplete="off" spellcheck="false">${esc(start)}</textarea></label>
@@ -349,7 +407,7 @@ async function addUrls(start = '', dest = currentCat()) {
       if (!list.isConnected) return;
       const got = now.map(u => seenUrls.get(u)); ok.disabled = !got.some(g => g.done && !g.bad) || got.some(g => !g.done);
       $('#urlhelp', d).hidden = now.length > 0; list.hidden = !now.length && !box.value.trim();
-      list.innerHTML = now.map((u, i) => { const g = got[i]; return `<li class="binrow">${g.show ? `<img class="th" src="${esc(g.show)}" alt="" referrerpolicy="no-referrer">` : `<span class="sw">${ic(g.done ? 'x' : 'image')}</span>`}<span class="bt"><b>${esc(g.done && !g.bad ? g.name : /^data:/i.test(u) ? 'Picture' : siteOf(u))}</b><small>${!g.done ? 'Looking for the picture…' : g.bad === 'page' ? 'This address opens a web page, not a picture. Copy the address of the picture itself.' : g.bad === 'offline' ? 'You are offline.' : g.bad ? 'No picture found here. If it opens a web page, copy the address of the picture itself.' : g.link ? `${g.w} × ${g.h} px. This website does not allow a copy, so the picture will be shown from there. It needs internet, and disappears if the website removes it.` : `${g.w} × ${g.h} px. A copy will be kept in your atlas.`}</small></span></li>`; }).join('') || '<li class="hint">That is not an address yet.</li>';
+      list.innerHTML = now.map((u, i) => { const g = got[i]; return `<li class="binrow">${g.show ? `<img class="th" src="${esc(g.show)}" alt="" referrerpolicy="no-referrer">` : `<span class="sw">${ic(g.done ? 'x' : 'image')}</span>`}<span class="bt"><b>${esc(g.done && !g.bad ? g.name : /^data:/i.test(u) ? 'Picture' : siteOf(u))}</b><small>${urlNote(g)}</small></span></li>`; }).join('') || '<li class="hint">That is not an address yet.</li>';
     };
     const look = () => { now = findUrls(box.value); for (const u of now) if (!seenUrls.has(u)) { seenUrls.set(u, {}); lookAt(u).then(g => { seenUrls.set(u, { ...g, done: true }); paint(); }); } paint(); };
     box.oninput = () => { ok.disabled = true; clearTimeout(timer); timer = setTimeout(look, 350); }; look(); box.focus();
@@ -363,7 +421,7 @@ async function addUrls(start = '', dest = currentCat()) {
 async function addItems(items, f) {
   const tags = pickedTags(f, 'tags'), cat = f.get('cat') || null, known = new Set(live('photo').flatMap(o => [o.hash, o.link]).filter(Boolean)), made = [];
   let twice = 0, bad = 0, full = false;
-  const object = (id, i, more) => ({ id, t: 'photo', shape: 'round', fit: 'stretch', tags, cats: cat ? [cat] : [], props: {}, note: '', added: Date.now() + i, ...more });
+  const object = (id, i, more) => ({ id, t: 'photo', shape: newShape(), fit: 'stretch', tags, cats: cat ? [cat] : [], props: {}, note: '', added: Date.now() + i, ...more });
   for (const [i, { file, link, name, src, w, h }] of items.entries()) {
     if (items.length > 2) toast(`Adding ${i + 1} of ${items.length}`);
     try {
@@ -397,6 +455,7 @@ const go = (v, id, f) => { const h = v === 'map' ? mapHash(id) : '#' + v + (v ==
 const openPage = id => go(view === 'data' ? 'map' : view, id, folder);
 const enter = (world, id, all = false) => { const h = mapHash(id, world, all); if (location.hash !== h) location.hash = h; else route(); };
 function route() {
+  endPlace();
   const m = /^#(map|library|taglist|db|data)(?:@([\w-]+)(~)?)?(?:\/([\w-]+))?/.exec(location.hash) || [0, 'map'], v = m[1], was = view, world = m[2] || ROOT, all = !!m[3] && World.hasKids(world);
   if (v !== 'map' || world !== World.id || all !== World.all || (m[4] && (!wide() || m[4] === Film.id))) Film.stop();
   view = v; if (v === 'library') folder = m[2] || 'all';
@@ -480,10 +539,10 @@ function followPick() { // show the page of what is picked up, without adding a 
 // nothing picked up: everything that is on this canvas, and the grounds you registered
 function drawOverview(el) {
   const top = panelFor === 'all' ? el.scrollTop : 0, root = World.id === ROOT, lands = [...liveOn('place')].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), doors = root ? catTree() : lands.filter(o => o.portal).map(o => [plainOf(o.id), 0]), groups = lands.filter(o => o.group), alone = liveOn('photo').filter(o => !o.parent);
-  const row = (id, pic, name, small, d = 0) => `<button type="button" data-see="${id}" style="--d:${d}">${pic}<span>${isCat(id) ? faceName(plainOf(id)) : esc(name)}</span><small>${small || ''}</small></button>`, sec = (t, l) => l.length ? `<div class="sec"><h3>${t}</h3><div class="side flat">${l.join('')}</div></div>` : '';
+  const row = (id, pic, name, small, d = 0) => `<button type="button" data-see="${id}" style="--d:${d}">${pic}<span>${isCat(id) ? faceName(plainOf(id)) : esc(name)}</span><small>${small || ''}</small></button>`, sec = (t, l) => l.length ? `<div class="sec"><h3>${t}</h3><div class="side flat">${l.join('')}</div></div>` : '', cats = doors.map(([c, d]) => ({ id: c.id, name: c.name, d, c })), deep = cats.some(i => i.d);
   el.innerHTML = `<div class="phead"><b class="ptitle">${esc(World.nameOf(World.id))}</b><button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button></div>
   <div class="pbody">${SYSTEM.has(World.id) ? '' : `<div class="acts"><button type="button" class="btn sm" data-do="about">${ic('pencil-line', 17)}Page of this category</button></div>`}
-    ${sec(root ? 'Categories' : 'Categories in it', [...doors, ...(root ? lands.filter(o => o.toTag).map(o => [plainOf(o.id), 0]) : [])].map(([c, d]) => row(c.id, face(c), nameOf(c), isTag(c.id) || (!root && World.objs().get(c.id)?.link) ? 'shortcut' : World.picsIn(c.id).length, d)))}${sec(['tags', 'cats'].includes(World.mode) ? 'Tags' : 'Groups', groups.map(o => row(o.id, swatch(o), o.name, o.count)))}${sec('Pictures standing alone', alone.slice(0, 40).map(o => row(o.ref, thumb(o), nameOf(o))))}
+    ${sec(root ? `Categories${foldAllBtn(cats)}` : 'Categories in it', [...foldRows(cats), ...(root ? lands.filter(o => o.toTag).map(o => ({ id: o.id, d: 0, c: plainOf(o.id) })) : [])].map(i => { const h = row(i.id, face(i.c), nameOf(i.c), isTag(i.id) || (!root && World.objs().get(i.id)?.link) ? 'shortcut' : World.picsIn(i.id).length); return deep ? `<div class="siderow" style="--d:${i.d}">${foldBtn(i, i.name || '')}${h}</div>` : h; }))}${sec(['tags', 'cats'].includes(World.mode) ? 'Tags' : 'Groups', groups.map(o => row(o.id, swatch(o), o.name, o.count)))}${sec('Pictures standing alone', alone.slice(0, 40).map(o => row(o.ref, thumb(o), nameOf(o))))}
     ${doors.length + groups.length + alone.length ? '' : '<p class="hint">Nothing here yet.</p>'}
     <div class="sec"><h3>My grounds</h3>${grounds().length ? `<div class="side flat">${grounds().map(g => `<button type="button" data-ground-edit="${g.id}">${swatch(g)}<span>${esc(g.name)}</span><small>${users(g).length || ''}</small></button>`).join('')}</div>` : '<p class="hint">Open a tag or a category, choose its colour, and press Register to keep that ground for later.</p>'}</div>
     <div class="acts"><button type="button" class="btn sm" data-do="paint">${ic('palette', 17)}Background</button><button type="button" class="btn sm" data-do="newcat">${ic('plus', 17)}New category</button><button type="button" class="btn sm" data-do="newtag">${ic('tag', 17)}New tag</button>${lands.length > 1 ? `<button type="button" class="btn sm" data-do="tidy">${ic('layout-grid', 17)}Put in order</button>` : ''}</div></div>`;
@@ -616,6 +675,7 @@ async function showBig(id) {
   const i = $('#bigimg'); if (i) i.src = bigUrl;
 }
 const landButtons = now => `<div class="lands">${Object.entries(LANDS).map(([k, [n]]) => `<button type="button" data-land="${k}" aria-label="${n}" title="${n}" ${now ? `aria-pressed="${now === n}"` : ''}><canvas width="60" height="60" style="width:30px;height:30px" data-draw="${k}"></canvas></button>`).join('')}</div>`;
+const newShape = () => { const v = World.record(ROOT).ps; return SHAPES[v] ? v : 'round'; }; // the shape new pictures start with: one choice for the whole app, kept with Home so your devices share it
 const shapeButtons = now => Object.entries(SHAPES).map(([k, n]) => `<button type="button" data-shape="${k}" aria-pressed="${now === k}" aria-label="${n}" title="${n}"><canvas width="60" height="60" style="width:30px;height:30px" data-draw="${k}"></canvas></button>`).join('');
 function drawShapeIcons(root) {
   $$('canvas[data-draw]', root).forEach(cv => { const c = cv.getContext('2d'), k = cv.dataset.draw; c.setTransform(1, 0, 0, 1, 30, 30); c.fillStyle = getComputedStyle(cv).color; if (k === 'polaroid') { c.fillRect(-22, -26, 44, 52); c.clearRect(-17, -21, 34, 32); } else { if (LANDS[k]) { const q = LANDS[k][1], m = k === 'square' ? 42 : 50; shapePath(c, k, q < 1 ? m * q : m, q < 1 ? m : m / q); } else shapePath(c, k, 50, 48); c.fill(); } });
@@ -738,9 +798,10 @@ function drawLibrary() {
   const title = f ? nameOf(f) : { all: films ? 'All pictures and videos' : 'All pictures', bare: 'Not in a category', untagged: 'Without a tag', videos: 'Videos' }[folder], subs = f ? World.kidsOf(f.id) : folder === 'all' ? World.kidsOf(null) : [], icon = i => `<span class="sw ics">${ic(i)}</span>`;
   const old = $('.lib', el), top = old && el.dataset.f === folder ? old.scrollTop : 0, cur = document.activeElement?.id === 'lq' && document.activeElement.selectionStart;
   const sideBtn = (id, pic, name, c, d = 0) => `<button type="button" data-folder="${id}" style="--d:${d}" ${folder === id ? 'aria-current="true"' : ''}>${pic}<span>${name}</span><small>${c || ''}</small></button>`;
+  const cats = catTree().map(([c, d]) => ({ id: c.id, name: c.name, d, c })), sideHead = cats.some(i => i.d) ? `<div class="foldhead"><b>Categories</b>${foldAllBtn(cats)}</div>` : '', sideTop = $('.side', el)?.scrollTop || 0;
   const trash = new Set(inBin().map(o => o.bin.b)).size, side = `<nav class="side" aria-label="Folders">${sideBtn('all', ic('images'), 'All pictures', all.length)}${bare ? sideBtn('bare', ic('inbox'), 'Not in a category', bare) : ''}${plain ? sideBtn('untagged', ic('tag'), 'Without a tag', plain) : ''}${films ? sideBtn('videos', ic('clapperboard'), 'Videos', films) : ''}<hr>
-    ${catTree().map(([c, d]) => sideBtn(c.id, swatch(c), esc(nameOf(c)), count(c), d)).join('')}<hr>${sideBtn('trash', ic('trash-2'), 'Trash', trash)}</nav>`;
-  if (folder === 'trash') { el.innerHTML = side + `<div class="lib">${trashPage()}</div>`; el.dataset.f = folder; $('.lib', el).scrollTop = top; return hydrate(el); }
+    ${sideHead}${foldRows(cats).map(i => `<div class="siderow${i.inside.includes(folder) ? ' holds' : ''}" style="--d:${i.d}">${foldBtn(i, i.name)}${sideBtn(i.id, swatch(i.c), esc(nameOf(i.c)), count(i.c))}</div>`).join('')}<hr>${sideBtn('trash', ic('trash-2'), 'Trash', trash)}</nav>`;
+  if (folder === 'trash') { el.innerHTML = side + `<div class="lib">${trashPage()}</div>`; el.dataset.f = folder; $('.lib', el).scrollTop = top; $('.side', el).scrollTop = sideTop; return hydrate(el); }
   const list = libraryList(), shown = list.slice(0, limit), state = o => picking ? `aria-pressed="${picked.has(o.id)}"` : openId === o.id ? 'aria-current="true"' : '', at = new Set((folder === 'all' ? all : f ? World.picsIn(folder) : list).flatMap(o => (o.tags || []).map(tagKey)));
   const tags = World.tags().filter(t => at.has(t.tag) || onTags.includes(t.tag)).sort((a, b) => b.pics.length - a.pics.length || a.name.localeCompare(b.name)), fold1 = (id, pic, b, s) => `<button type="button" data-folder="${id}">${pic}<span><b>${b}</b><small>${s}</small></span></button>`;
   el.innerHTML = `${side}
@@ -758,7 +819,7 @@ function drawLibrary() {
     ${list.length > limit ? `<div class="empty"><button type="button" class="btn" data-do="more">Show more</button></div>` : ''}
   </div>
   ${picking ? `<div class="bulk"><b>${picked.size} selected</b><button type="button" class="btn sm" data-bulk="all">All</button>${picked.size ? `<button type="button" class="btn sm" data-bulk="tag">${ic('tag', 17)}Tag</button><button type="button" class="btn sm" data-bulk="cat">${ic('folder', 17)}Category</button><button type="button" class="btn sm" data-bulk="prop">${ic('sliders-horizontal', 17)}Property</button><button type="button" class="btn sm warn" data-bulk="del">${ic('trash-2', 17)}Delete</button>` : ''}</div>` : ''}`;
-  el.dataset.f = folder; $('.lib', el).scrollTop = top; hydrate(el);
+  el.dataset.f = folder; $('.lib', el).scrollTop = top; $('.side', el).scrollTop = sideTop; hydrate(el);
   if (cur !== false) { const q = $('#lq'); q.focus(); q.setSelectionRange(cur, cur); }
 }
 // ---- the list of tags, under their categories -------------------------------------
@@ -772,9 +833,10 @@ function drawTagList() {
   const row = t => `<li class="binrow"><button type="button" class="tl" ${tagPicking ? `data-pickrow="${t.id}" aria-pressed="${tagsPicked.has(t.id)}"` : `data-tagfolder="${esc(t.tag)}"`}>${tagPicking ? `<span class="tickb ${tagsPicked.has(t.id) ? 'on' : ''}">${tagsPicked.has(t.id) ? ic('check', 15) : ''}</span>` : ''}${swatch({ id: t.id, color: t.color, op: t.st?.op, icon: t.icon })}<span class="bt"><b>${esc(t.name)}</b><small>${plural(t.pics.length, 'picture')}</small></span><span class="few" aria-hidden="true">${t.pics.slice(-4).reverse().map(thumb).join('')}</span></button>
       ${tagPicking ? '' : ib(`data-tagcat="${t.id}"`, 'folder', `Category of ${esc(t.name)}`) + ib(`data-see="${t.id}"`, 'map-pin', `Show ${esc(t.name)} on its canvas`) + ib(`data-tagdel="${t.id}"`, 'trash-2', `Delete ${esc(t.name)}`)}</li>`;
   const mineOf = id => all.filter(t => t.cat === id), keep = new Set(tree.filter(([c]) => fold(c.name).includes(q) || mineOf(c.id).some(fits)).flatMap(([c]) => World.path(c.id).map(p => p.id)));
-  const groups = tree.filter(([c]) => keep.has(c.id)).map(([c, d]) => { const mine = mineOf(c.id), l = order(fold(c.name).includes(q) ? mine : mine.filter(fits)); return `<section class="tagset" style="--d:${d}"><div class="binrow seth"><button type="button" class="tl" data-world="${c.id}" aria-label="Enter ${esc(c.name)}">${face(c)}<span class="bt"><b>${faceName(c)}</b><small>${mine.length ? plural(mine.length, 'tag') + ', ' : ''}${plural(World.picsIn(c.id).length, 'picture')}</small></span></button>${ib(`data-newin="${c.id}"`, 'plus', `New tag in ${esc(c.name)}`)}${ib(`data-cattags="${c.id}"`, 'list-checks', `Choose the tags of ${esc(c.name)}`)}${ib(`data-page="${c.id}"`, 'pencil-line', `Change ${esc(c.name)}`)}</div>${l.length ? `<ul class="binlist taglist">${l.map(row).join('')}</ul>` : ''}</section>`; }).join('');
+  const secs = tree.filter(([c]) => keep.has(c.id)).map(([c, d]) => ({ id: c.id, d, c })), has = new Map(secs.map((i, n) => [i.id, (secs[n + 1]?.d || 0) > i.d || mineOf(i.id).length > 0])); let hide = null;
+  const groups = secs.filter(i => { if (!q && hide && i.d > hide.d) return false; hide = !q && shut.has(i.id) && has.get(i.id) ? i : null; return true; }).map(({ c, d }) => { const no = !q && has.get(c.id) && shut.has(c.id); const mine = mineOf(c.id), l = order(fold(c.name).includes(q) ? mine : mine.filter(fits)); return `<section class="tagset" style="--d:${d}"><div class="binrow seth">${q ? '' : foldBtn({ id: c.id, kids: has.get(c.id), shut: no }, c.name)}<button type="button" class="tl" data-world="${c.id}" aria-label="Enter ${esc(c.name)}">${face(c)}<span class="bt"><b>${faceName(c)}</b><small>${mine.length ? plural(mine.length, 'tag') + ', ' : ''}${plural(World.picsIn(c.id).length, 'picture')}</small></span></button>${ib(`data-newin="${c.id}"`, 'plus', `New tag in ${esc(c.name)}`)}${ib(`data-cattags="${c.id}"`, 'list-checks', `Choose the tags of ${esc(c.name)}`)}${ib(`data-page="${c.id}"`, 'pencil-line', `Change ${esc(c.name)}`)}</div>${l.length && !no ? `<ul class="binlist taglist">${l.map(row).join('')}</ul>` : ''}</section>`; }).join('');
   const alone = order(all.filter(t => !t.cat).filter(fits));
-  el.innerHTML = `<div class="lib"><div class="head"><h2>Tags</h2><span class="hint">${all.length ? plural(all.length, 'tag') : ''}</span><button type="button" class="btn sm pri" data-do="newtag">${ic('plus', 17)}New tag</button><button type="button" class="btn sm" data-do="newcat">${ic('folder', 17)}New category</button>${all.length ? `<button type="button" class="btn sm" data-do="picktagrows" aria-pressed="${tagPicking}">${tagPicking ? 'Done' : 'Select'}</button>` : ''}</div>
+  el.innerHTML = `<div class="lib"><div class="head"><h2>Tags</h2><span class="hint">${all.length ? plural(all.length, 'tag') : ''}</span><button type="button" class="btn sm pri" data-do="newtag">${ic('plus', 17)}New tag</button><button type="button" class="btn sm" data-do="newcat">${ic('folder', 17)}New category</button>${all.length ? `<button type="button" class="btn sm" data-do="picktagrows" aria-pressed="${tagPicking}">${tagPicking ? 'Done' : 'Select'}</button>` : ''}${secs.length && !q ? (a => `<button type="button" class="foldall" data-foldall="${a ? 'open' : 'shut'}">${ic(a ? 'chevrons-up-down' : 'chevrons-down-up', 17)}${a ? 'Open all' : 'Close all'}</button>`)(secs.filter(i => has.get(i.id)).every(i => shut.has(i.id))) : ''}</div>
     ${`<div class="tools"><input type="search" id="tq" placeholder="Find or create a tag" aria-label="Find or create a tag" autocomplete="off" enterkeyhint="done" value="${esc(tagText)}"><select id="tsort" aria-label="Sort">${Object.entries({ name: 'By name', most: 'Most pictures first' }).map(([k, v]) => `<option value="${k}" ${tagSort === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>`}
     ${names.length ? `<button type="button" class="newt" data-do="maketags">${ic('plus', 17)}<span>Create ${esc(names.join(', '))}</span></button>` : ''}
     ${groups}${alone.length ? `${tree.length ? '<h3 class="aloneh">Not in a category</h3>' : ''}<ul class="binlist taglist">${alone.map(row).join('')}</ul>` : ''}
@@ -879,7 +941,39 @@ function openPaint(what) {
 // the colours already on this canvas, so shapes can match
 function usedColours() { const n = new Map(); for (const c of [...liveOn('place').map(colourOf), MapView.ground()]) n.set(c.toLowerCase(), (n.get(c.toLowerCase()) || 0) + 1); return [...n].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([c]) => c); }
 // a picture behind everything on this canvas
-const backRow = () => { const b = World.record().bg, p = b?.pic && plainOf(b.pic); return `<div class="r1 backp">${p ? thumb(p) : ''}<button type="button" class="btn sm" data-do="backpic">${ic('image', 17)}${p ? 'Change the picture' : 'Use a picture'}</button>${p ? `<button type="button" class="btn sm" data-do="backnone">Remove</button>` : ''}</div>${p ? `<div class="chan"><label for="bp">Picture</label><input type="range" id="bp" data-bp min="5" max="100" value="${Math.round((b.po ?? 1) * 100)}" style="--track:linear-gradient(90deg,transparent,var(--mut))"><input type="number" data-bp min="5" max="100" value="${Math.round((b.po ?? 1) * 100)}" aria-label="Strength of the picture in percent"></div>` : ''}`; };
+const backRow = () => { const b = World.record().bg, p = b?.pic && plainOf(b.pic); return `<div class="r1 backp">${p ? thumb(p) : ''}<button type="button" class="btn sm" data-do="backpic">${ic('image', 17)}${p ? 'Change the picture' : 'Use a picture'}</button>${p ? `<button type="button" class="btn sm" data-do="backnone">Remove</button>` : ''}</div>${p ? `<div class="r1"><button type="button" class="btn sm" data-do="backplace">${ic('move', 17)}Reposition</button></div>` : ''}${p ? `<div class="chan"><label for="bp">Picture</label><input type="range" id="bp" data-bp min="5" max="100" value="${Math.round((b.po ?? 1) * 100)}" style="--track:linear-gradient(90deg,transparent,var(--mut))"><input type="number" data-bp min="5" max="100" value="${Math.round((b.po ?? 1) * 100)}" aria-label="Strength of the picture in percent"></div>` : ''}`; };
+const MIDDLE = { x: null, y: null, z: null }; // a new background picture starts in the middle
+// ---- repositioning the background picture: drag it, then save ----
+const placeBox = $('#place'); let placing = null; // { x, y, z, world }
+function startPlace() {
+  if (!MapView.backBox()) return toast('The picture is still loading');
+  const b = World.record().bg; placing = { x: b.x ?? .5, y: b.y ?? .5, z: b.z ?? 1, world: World.key }; $('#v-map').classList.add('placing'); placeBox.hidden = false; placeBox.focus(); MapView.tryAt(placing);
+}
+function endPlace() { if (!placing) return; placing = null; fingersOn.clear(); $('#v-map').classList.remove('placing'); placeBox.hidden = true; MapView.tryAt(null); }
+function movePlace(dx, dy) { // a side that fits exactly has nothing to move
+  const b = MapView.backBox(placing); if (!b) return; const at = (v, d, free) => Math.abs(free) < .5 ? v : clamp(v + d / free, 0, 1);
+  placing.x = at(placing.x, dx, b.W - b.w); placing.y = at(placing.y, dy, b.H - b.h); MapView.tryAt(placing);
+}
+function zoomPlace(f, px, py) { // the point under the fingers stays where it is
+  const b = MapView.backBox(placing); if (!b) return; const z = clamp(placing.z * f, 1, 5), k = z / placing.z, at = (v, p, o, size, room) => { const free = room - size * k; return Math.abs(free) < .5 ? v : clamp((p - (p - o) * k) / free, 0, 1); };
+  Object.assign(placing, { z, x: at(placing.x, px, b.x, b.w, b.W), y: at(placing.y, py, b.y, b.h, b.H) }); MapView.tryAt(placing);
+}
+const fingersOn = new Map(), spotOn = e => { const r = placeBox.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+placeBox.addEventListener('touchstart', e => { if (!e.target.closest('button')) e.preventDefault(); }, { passive: false }); // no browser gesture of its own, or a quick drag swallows the next tap
+placeBox.addEventListener('pointerdown', e => { if (e.target.closest('button') || e.button > 0) return; placeBox.focus(); try { placeBox.setPointerCapture(e.pointerId); } catch (_) { } fingersOn.set(e.pointerId, spotOn(e)); });
+placeBox.addEventListener('pointermove', e => {
+  const was = fingersOn.get(e.pointerId); if (!was || !placing) return; const now = spotOn(e), others = [...fingersOn].filter(([id]) => id !== e.pointerId).map(([, p]) => p);
+  if (!others.length) movePlace(now[0] - was[0], now[1] - was[1]);
+  else { const o = others[0], far = p => Math.max(20, Math.hypot(p[0] - o[0], p[1] - o[1])), mid = p => [(p[0] + o[0]) / 2, (p[1] + o[1]) / 2], a = mid(was), b = mid(now); movePlace(b[0] - a[0], b[1] - a[1]); zoomPlace(far(now) / far(was), ...b); }
+  fingersOn.set(e.pointerId, now);
+});
+for (const n of ['pointerup', 'pointercancel']) placeBox.addEventListener(n, e => fingersOn.delete(e.pointerId));
+placeBox.addEventListener('wheel', e => { e.preventDefault(); if (placing) zoomPlace(Math.exp(-clamp(e.deltaY, -120, 120) * .0022), ...spotOn(e)); }, { passive: false });
+placeBox.addEventListener('keydown', e => {
+  if (!placing) return; const step = e.shiftKey ? 60 : 15, by = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key], b = MapView.backBox(placing);
+  if (by) movePlace(...by); else if ('+=-'.includes(e.key) && b) zoomPlace(e.key === '-' ? 1 / 1.15 : 1.15, b.W / 2, b.H / 2); else if (e.key === 'Escape') DO.placeno(); else if (e.key === 'Enter' && !e.target.closest('button')) DO.placeok(); else { if (e.key !== 'Tab') e.stopPropagation(); return; }
+  e.preventDefault(); e.stopPropagation();
+});
 const setBack = change => { const w = World.record(); return save([{ ...w, bg: { ...(w.bg || {}), ...change } }]); };
 function buildPaint() {
   $('#paint').innerHTML = `<div class="r1"><b class="ttl">${painting === 'ground' ? 'Background of ' + esc(World.nameOf(World.id)) : !Array.isArray(painting) ? 'Ground: ' + esc(get(painting).name) : painting.length === 1 ? esc(nameOf(get(painting[0]))) : painting.length + ' shapes'}</b><span class="gap"></span><div class="seg" role="group" aria-label="Colour system"><button type="button" data-scale="hsl" aria-pressed="${scale === 'hsl'}">HSL</button><button type="button" data-scale="rgb" aria-pressed="${scale === 'rgb'}">RGB</button></div><button type="button" class="ib" data-do="paintclose" aria-label="Close">${ic('x')}</button></div>
@@ -1078,12 +1172,13 @@ async function drawData() {
     <p>Restoring adds what is missing and keeps the newest version of everything.</p></div>
   <div class="box"><h2>Install as an app</h2>${app ? '<p>You are using the installed app.</p>' : file ? '<p>You opened the file directly, which is fine for trying it. To install it and to sync, put it online first.</p>' : installer ? `<p>It gets its own icon and window, and works without internet.</p><div class="acts"><button type="button" class="btn pri" data-do="install">${ic('smartphone')}Install</button></div>` : '<p>In Chrome or Edge, open the browser menu and choose “Install app” or “Add to home screen”. It then has its own icon and works without internet.</p>'}
     <p>Once installed on Android, this app appears in the Share menu, so you can send pictures here from your gallery.</p><p><a href="guide.html">Read the guide</a>. Version ${APP_VERSION}.</p></div>
+  <div class="box"><h2>Shape of new pictures</h2><p>Every picture or video you add from now on starts with this shape. Those you already have stay as they are, and you can still change the shape of one or several at any time.</p><div class="shapes" id="newshape">${shapeButtons(newShape())}</div></div>
   <div class="box"><h2>Pictures and videos</h2><div class="state">${countOf(pics.map(o => o.video)) || 'No pictures yet'}, ${size(bytes)}. ${plural(World.tags().length, 'tag')}.</div>
     <label class="f">Size kept for new pictures<select id="max">${[[1400, 'Small, 1400 px'], [2048, 'Good, 2048 px'], [3000, 'Large, 3000 px'], [0, 'Original file']].map(([v, n]) => `<option value="${v}" ${v === max ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <p>GitHub recommends keeping a repository under 1 GB. At “Good”, that is very roughly 2,000 to 3,000 pictures. Videos fill it much faster: one minute from a phone is often 50 to 100 MB.</p>
     <label class="ck"><input type="checkbox" id="vauto" ${setting.get('vauto', false) ? 'checked' : ''}>Get every video from my other devices by itself</label><p>Off: you see the still image, and get the video itself when you press its button. That saves data. Videos over 100 MB are never sent.</p></div>
   </div>`;
-  Sync.onstate(Sync.state);
+  drawShapeIcons(el); Sync.onstate(Sync.state);
 }
 const connectForm = () => `<form id="connect" style="display:grid;gap:10px"><label class="f">Repository<input name="repo" required placeholder="yourname/picture-atlas-data" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(Sync.conf()?.repo || '')}"></label><label class="f">Key<input name="token" type="password" required placeholder="github_pat_…" autocomplete="off"></label><p class="hint">The key stays on this device.</p><p class="state bad" id="cerr" hidden></p><button class="btn pri">Connect</button></form>`;
 $('#v-data').addEventListener('change', e => { if (e.target.id === 'max') setting.set('max', +e.target.value); if (e.target.id === 'vauto') { setting.set('vauto', e.target.checked); Sync.run(); } });
@@ -1159,9 +1254,11 @@ const DO = {
   ungroup: async () => { const ids = MapView.sels, w = World.record(); MapView.setMode('explore'); await save([{ ...w, loose: [...new Set([...(w.loose || []), ...ids])] }]); MapView.showAll(); toast('Its pictures stand alone here. The tag stays', { undo: true }); },
   regroup: async () => { const at = { ...World.places() }; for (const id of selRefs()) if (at[id]) delete at[id]; MapView.setMode('explore'); await save([World.placed(at)]); toast('Back on the shape of its tag', { undo: true }); },
   ascover: () => save([{ ...plainOf(World.id), cover: openId }, ...leaveAsset(plainOf(World.id).cover, World.id)]).then(() => toast(`Now the cover of ${World.nameOf(World.id)}`, { undo: true })),
-  asback: () => (w => save([{ ...w, bg: { ...(w.bg || {}), pic: w.bg?.pic === openId ? null : openId } }, ...leaveAsset(w.bg?.pic, w.id)]))(World.record()).then(() => { panelFor = null; drawPanel(); }),
-  backpic: async () => { const now = World.record().bg?.pic, r = await chooseImage(`Background of ${esc(World.nameOf(World.id))}`, now, [...new Set([...[...World.picsIn(World.id)].reverse(), ...[...World.data().pics].reverse()])]), pic = r && (r.asset?.id || r.id); if (pic && pic !== now) { const w = World.record(); await save([...(r.asset ? [r.asset] : []), { ...w, bg: { ...(w.bg || {}), pic } }, ...leaveAsset(now, w.id)]); } buildPaint(); },
-  backnone: async () => { const w = World.record(); await save([{ ...w, bg: { ...w.bg, pic: null } }, ...leaveAsset(w.bg?.pic, w.id)]); buildPaint(); },
+  asback: () => (w => save([{ ...w, bg: { ...(w.bg || {}), ...MIDDLE, pic: w.bg?.pic === openId ? null : openId } }, ...leaveAsset(w.bg?.pic, w.id)]))(World.record()).then(() => { panelFor = null; drawPanel(); }),
+  backpic: async () => { const now = World.record().bg?.pic, r = await chooseImage(`Background of ${esc(World.nameOf(World.id))}`, now, [...new Set([...[...World.picsIn(World.id)].reverse(), ...[...World.data().pics].reverse()])]), pic = r && (r.asset?.id || r.id); if (pic && pic !== now) { const w = World.record(); await save([...(r.asset ? [r.asset] : []), { ...w, bg: { ...(w.bg || {}), ...MIDDLE, pic } }, ...leaveAsset(now, w.id)]); } buildPaint(); },
+  backplace: startPlace, placeno: () => { endPlace(); $('#paint [data-do=backplace]')?.focus(); }, placecentre: () => { Object.assign(placing, { x: .5, y: .5, z: 1 }); MapView.tryAt(placing); },
+  placeok: async () => { const { x, y, z } = placing, r = v => Math.round(v * 1e4) / 1e4; const done = setBack({ x: r(x), y: r(y), z: r(z) }); endPlace(); await done; $('#paint [data-do=backplace]')?.focus(); toast('Position saved', { undo: true }); },
+  backnone: async () => { const w = World.record(); await save([{ ...w, bg: { ...w.bg, ...MIDDLE, pic: null } }, ...leaveAsset(w.bg?.pic, w.id)]); buildPaint(); },
   icon: () => pickIcon([openId]), iconsel: () => pickIcon(MapView.sels), getfilm: () => { Sync.getVideo(openId); panelFor = null; drawPanel(); },
   newprop: async () => { const o = plainOf(openId); await propWindow(null, onOf(o)); panelFor = null; drawPanel(); },
   maketags: makeTyped, picktagrows: () => { tagPicking = !tagPicking; tagsPicked.clear(); drawTagList(); }, alltagrows: () => { const l = tagRows(), every = l.every(id => tagsPicked.has(id)); l.forEach(id => every ? tagsPicked.delete(id) : tagsPicked.add(id)); drawTagList(); },
@@ -1219,6 +1316,7 @@ document.addEventListener('click', e => {
   if (d.folder) { limit = 180; onTags = []; return go('library', null, d.folder); }
   if (d.copy) { navigator.clipboard?.writeText(d.copy).then(() => toast(`${d.copy} copied`), () => { }); return; }
   if (d.db && b.closest('#panel')) return openDbs(d.db);
+  if (d.shape && b.closest('#newshape')) return void save([{ ...World.record(ROOT), ps: d.shape }]).then(drawData);
   if (d.shape && b.closest('#selbar')) return patchSel(() => ({ shape: d.shape }));
   const o = openId && plainOf(openId); if (!o) return;
   if (d.shape) return patch(openId, { shape: d.shape });
