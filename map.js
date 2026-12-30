@@ -6,6 +6,8 @@
 const TAU = Math.PI * 2;
 const OLD_BACKGROUND = 'S-BACKG'; // before version 12 there was one background for the whole map
 const colourOf = p => isHex(p.color) ? p.color : '#d5e39a', opacityOf = p => p.op ?? 1, hasEdge = p => !!p.edge;
+// the white edge of a picture as a part of its shortest side, and whether it throws a shadow
+const edgeOf = o => o.shape === 'polaroid' ? o.ew || .06 : o.edge ? o.ew ?? .045 : 0, shadowOf = o => o.sh ?? (!!o.edge || o.shape === 'polaroid');
 
 const SHAPES = { rect: 'Rectangle', round: 'Rounded', polaroid: 'Polaroid', circle: 'Circle', arch: 'Arch', heart: 'Heart', star: 'Star', hex: 'Hexagon', diamond: 'Diamond', drop: 'Drop', cloud: 'Cloud', wave: 'Wave' };
 
@@ -155,6 +157,7 @@ const MapView = (() => {
     c.restore();
   }
 
+  let tryEdge = null; // { refs, ew } while the slider moves
   function drawPhoto(o) {
     const px = Math.max(o.w, o.h) * View.s;
     if (px < 3) { // far away: just a speck
@@ -162,13 +165,20 @@ const MapView = (() => {
       c.beginPath(); c.arc(x, y, clamp(px / 2, 1.4, 3.2), 0, TAU); c.fillStyle = o.col || '#fff'; c.fill(); return;
     }
     pen(o); c.lineJoin = 'round';
-    // A picture is shown exactly as it is. Only "White edge" (o.edge) or the Polaroid shape adds anything around it.
-    const m = Math.min(o.w, o.h), shape = o.shape || 'round', b = o.edge && !o.back && shape !== 'polaroid' ? m * .045 : 0;
+    // A picture is shown exactly as it is. Only the white edge, the shadow or the Polaroid shape adds anything around it.
+    const m = Math.min(o.w, o.h), shape = o.shape || 'round', own = tryEdge?.refs.has(o.ref || o.id) ? tryEdge.ew : edgeOf(o), b = !o.back && shape !== 'polaroid' ? m * own : 0;
     const frame = grow => {
-      if (shape === 'polaroid') { const e = m * .06 + grow; c.beginPath(); c.rect(-o.w / 2 - e, -o.h / 2 - e, o.w + 2 * e, o.h + 2 * e + m * .16); }
+      if (shape === 'polaroid') { const e = m * (own || .06) + grow; c.beginPath(); c.rect(-o.w / 2 - e, -o.h / 2 - e, o.w + 2 * e, o.h + 2 * e + m * .16); }
       else shapePath(c, shape, o.w, o.h);
     };
-    if ((b || shape === 'polaroid') && px > 16) { c.save(); c.translate(m * .02, m * .035); frame(m * .01); c.fillStyle = c.strokeStyle = 'rgba(4,30,48,.24)'; c.lineWidth = b * 2; c.fill(); if (b) c.stroke(); c.restore(); }
+    if (shadowOf(o) && !o.back && px > 16) { // the shadow it throws on the background, always falling the same way
+      c.save(); c.fillStyle = c.strokeStyle = 'rgba(4,30,48,.24)'; c.lineWidth = b * 2;
+      if (px > 44) { // drawn far outside the screen, so only its soft shadow is seen
+        const k = View.s * dpr, far = 3e4; c.setTransform(dpr, 0, 0, dpr, 0, 0); const [x, y] = toScreen(o.x, o.y); c.translate(x - far / dpr, y); c.rotate(o.r || 0); c.scale(View.s, View.s);
+        c.shadowColor = 'rgba(4,20,34,.5)'; c.shadowBlur = m * .11 * k; c.shadowOffsetX = far + m * .025 * k; c.shadowOffsetY = m * .055 * k; c.fillStyle = c.strokeStyle = '#000';
+      } else c.translate(m * .03, m * .05);
+      frame(0); c.fill(); if (b) c.stroke(); c.restore();
+    }
     if (shape === 'polaroid') { frame(0); c.fillStyle = '#fff'; c.fill(); }
     else if (b) { frame(0); c.strokeStyle = '#fff'; c.lineWidth = b * 2; c.stroke(); }
     c.save(); shapePath(c, shape, o.w, o.h); c.clip();
@@ -215,6 +225,7 @@ const MapView = (() => {
     } else { done = document.createElement('canvas'); done.width = done.height = 144; const x = done.getContext('2d'); x.font = '112px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = light ? '#fff' : '#0b2a3a'; x.fillText(v, 72, 78); }
     marks.set(key, done); return done;
   }
+  const said = p => p.link ? p.name + ' ↗' : p.name; // a shortcut is marked with an arrow
   function drawLabels(places, objs, counts) {
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
     const used = [], view = Math.min(W, H);
@@ -230,15 +241,16 @@ const MapView = (() => {
       const grow = (p.nk || 1) * (moving ? moving.w / moving.w0 : 1), turn = moving ? moving.r : p.nr || 0;
       let fs = (deep ? clamp(size * .12, 13, 21) : clamp(size * .135, 14, 30)) * grow;
       c.font = `italic 600 ${fs}px Fraunces, Georgia, serif`;
-      const room = p.w * View.s * .9, long = c.measureText(p.name).width + (p.icon ? fs * 1.35 : 0); if (p.portal && long > room) { fs = Math.max(11, fs * room / long); c.font = `italic 600 ${fs}px Fraunces, Georgia, serif`; } // a long name stays inside its portal
-      const lead = p.icon ? fs * 1.35 : 0, w = c.measureText(p.name).width + lead, n = counts.get(p.id) || 0, box = [x - w / 2 - 6, y - fs * .7, w + 12, fs * (n ? 2.1 : 1.4)];
+      const room = p.w * View.s * .9, long = c.measureText(said(p)).width + (p.icon ? fs * 1.35 : 0); if (p.portal && long > room) { fs = Math.max(11, fs * room / long); c.font = `italic 600 ${fs}px Fraunces, Georgia, serif`; } // a long name stays inside its portal
+      const lead = p.icon ? fs * 1.35 : 0, w = c.measureText(said(p)).width + lead, n = counts.get(p.id) || 0, box = [x - w / 2 - 6, y - fs * .7, w + 12, fs * (n ? 2.1 : 1.4)];
       if (!mine && p.nx == null && used.some(u => box[0] < u[0] + u[2] && u[0] < box[0] + box[2] && box[1] < u[1] + u[3] && u[1] < box[1] + box[3])) { nameBox.delete(p.id); continue; }
-      if (!moving) nameBox.set(p.id, { x: where[0], y: where[1], w: w / View.s, h: fs * 1.2 / View.s, r: turn });
+      if (p.toTag) nameBox.delete(p.id); // the name of a shortcut belongs to the tag, so it is not picked up here
+      else if (!moving) nameBox.set(p.id, { x: where[0], y: where[1], w: w / View.s, h: fs * 1.2 / View.s, r: turn });
       used.push(box); c.globalAlpha = a;
       const light = (p.portal && p.cover) || !isLight(opacityOf(p) < .4 ? ground() : tryFill?.ids.has(p.id) ? tryFill.color : colourOf(p));
       c.save(); c.translate(x, y); c.rotate(turn);
       c.strokeStyle = light ? 'rgba(10,16,30,.7)' : 'rgba(255,255,255,.92)'; c.fillStyle = light ? '#fff' : '#0b2a3a';
-      c.lineWidth = Math.min(5, fs * .3); c.strokeText(p.name, lead / 2, 0); c.fillText(p.name, lead / 2, 0);
+      c.lineWidth = Math.min(5, fs * .3); c.strokeText(said(p), lead / 2, 0); c.fillText(said(p), lead / 2, 0);
       const sign = p.icon && markOf(p.icon, light); if (sign) c.drawImage(sign, -w / 2 - fs * .05, -fs * .64, fs * 1.2, fs * 1.2);
       if (n && size > (p.portal ? 110 : 90)) { c.font = `600 ${12 * Math.max(1, Math.min(grow, 1.6))}px Figtree, system-ui, sans-serif`; const t = n === 1 ? '1 picture' : n + ' pictures'; c.lineWidth = 4; c.strokeText(t, 0, fs * .95); c.fillText(t, 0, fs * .95); }
       c.restore(); c.globalAlpha = 1;
@@ -679,7 +691,7 @@ const MapView = (() => {
     editShape(id) { shaping.id = id; shaping.tool = 'pull'; this.setMode('shape'); show([get(id)], .8); },
     get shaping() { return shaping; }, setTool(t) { shaping.tool = t; cb.select && cb.select(); redraw(); }, setReach(n) { shaping.reach = n; setting.set('reach', n); shaping.at = [W / 2, H * .4]; redraw(); clearTimeout(nudT); nudT = setTimeout(() => { shaping.at = null; redraw(); }, 700); },
     landShape, becomeShape(kind) { const o = get(shaping.id); return o && reshape(o.id, landShape(kind, o)); },
-    ground, tryColour(v) { tryColour = v; redraw(); }, tryBack(v) { tryBack = v; redraw(); }, tryFill(v) { tryFill = v; redraw(); },
+    ground, tryColour(v) { tryColour = v; redraw(); }, tryBack(v) { tryBack = v; redraw(); }, tryFill(v) { tryFill = v; redraw(); }, tryEdge(v) { tryEdge = v; redraw(); },
     nudge, flush, reveal, setOpen() { redraw(); },
     measure() { const o = subject(); return o ? { size: Math.round(o.w / refW * 100), angle: ((Math.round((o.r || 0) * 180 / Math.PI) % 360) + 360) % 360 } : null; },
     setSize(pct) { const o = subject(); if (o) { nudge({ k: pct / 100 * refW / o.w }); flush(); } },

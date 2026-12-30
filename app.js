@@ -164,6 +164,25 @@ async function tagToCat(ids) {
   if (!made.length) return; const was = openId; MapView.setMode('explore'); await save([...next.values()]);
   const own = made.find(([, o]) => o.id === was); if (own) openPage(own[0]); toast(made.length === 1 ? `${made[0][1].name} is now a category` : `${made.length} tags are now categories`, { undo: true });
 }
+// ---- shortcuts: a portal to a category or a tag that is somewhere else --------------------
+const wayName = id => isTag(id) ? World.tagObj(id)?.name || 'Untitled' : World.nameOf(id);
+function linkItems(skip, id) { // every category with its own tags under it, then the tags without a category
+  const cats = catTree().filter(([c]) => c.id !== id), of = cat => World.tags().filter(t => t.cat === cat).sort((a, b) => a.name.localeCompare(b.name)), item = (t, d, more) => ({ id: t.id, name: t.name, d, html: `${esc(t.name)} <small>${more}</small>`, icon: mini({ id: t.id, color: t.color, icon: t.icon }) });
+  return [...cats.flatMap(([c, d]) => [...(skip.has(c.id) ? [] : catItems(skip).filter(i => i.id === c.id)), ...of(c.id).map(t => item(t, d + 1, 'tag in ' + esc(c.name)))]), ...(id === NONE ? [] : of(null).map(t => item(t, 0, 'tag without a category')))];
+}
+async function pickLinks(id) {
+  const w = World.record(id), was = World.linksOf(id), skip = new Set([id, ...World.kidsOf(id === ROOT ? null : id).map(c => c.id)]), items = linkItems(skip, id); if (!items.length) return toast('There is no other category or tag yet');
+  const r = await pickFrom(`Shortcuts in ${esc(World.nameOf(id))}`, items, was, { hint: 'Choose categories, or tags of other categories. They stay where they are. You get a portal to them here.' }); if (!r) return;
+  const fresh = r.ids.filter(x => !was.includes(x)), here = view === 'map' && World.id === id && !World.all, next = { ...w, links: r.ids }; if (!fresh.length && r.ids.length === was.length) return;
+  if (here && fresh.length) { // beside what is already there, so nothing has to move
+    const l = [...World.objs().values()].filter(o => o.x != null), at = { ...World.places() }, x0 = l.length ? Math.max(...l.map(o => o.x + Math.max(o.w, o.h) / 2)) + 130 : 0, ys = l.map(o => o.y), mid = l.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : 0;
+    fresh.forEach((x, i) => { at[x] = { x: Math.round(x0 + Math.floor(i / 3) * 186), y: Math.round(mid + (i % 3 - (Math.min(3, fresh.length) - 1) / 2) * 226) }; }); Object.assign(next, World.placed(at), { links: r.ids });
+  }
+  if (here) MapView.setMode('explore'); await save([next]); if (here && fresh.length) MapView.showAll();
+  toast(fresh.length ? `${fresh.length === 1 ? 'Shortcut to ' + wayName(fresh[0]) : fresh.length + ' shortcuts'} added` : 'Saved', { undo: true });
+}
+async function dropLinks(id, gone) { const w = World.record(id); await save([{ ...w, links: (w.links || []).filter(x => !gone.includes(x)) }]); toast(`Shortcut to ${gone.map(wayName).join(', ')} removed. ${gone.length > 1 ? 'They stay where they are' : isTag(gone[0]) ? 'The tag stays' : 'The category stays'}`, { undo: true }); }
+
 async function pickCatTags(id) { // all the tags of one category at once
   const was = World.tags().filter(t => t.cat === id).map(t => t.id), r = await pickFrom(`Tags in ${esc(World.nameOf(id))}`, World.tags().sort((a, b) => a.name.localeCompare(b.name)).map(t => ({ id: t.id, name: t.name, html: `${esc(t.name)}${t.cat && t.cat !== id ? ` <small>${esc(pathName(t.cat))}</small>` : ''}`, icon: mini({ id: t.id, color: t.color, icon: t.icon }) })), was, { create: true, hint: 'A tag has one category. Choosing it here takes it out of the other one.' }); if (!r) return;
   const out = [...r.ids.filter(x => !was.includes(x)).map(x => ({ ...World.tagObj(x), cat: id, made: true })), ...was.filter(x => !r.ids.includes(x)).map(x => ({ ...World.tagObj(x), cat: null, made: true })), ...r.made.flatMap(parseTags).map(n => tagRecord(World.tag(tagKey(n)) ? apart(n) : n, id))]; if (out.length) { await save(out); toast('Saved', { undo: true }); }
@@ -381,7 +400,7 @@ function route() {
   const m = /^#(map|library|taglist|db|data)(?:@([\w-]+)(~)?)?(?:\/([\w-]+))?/.exec(location.hash) || [0, 'map'], v = m[1], was = view, world = m[2] || ROOT, all = !!m[3] && World.hasKids(world);
   if (v !== 'map' || world !== World.id || all !== World.all || (m[4] && (!wide() || m[4] === Film.id))) Film.stop();
   view = v; if (v === 'library') folder = m[2] || 'all';
-  if (v === 'map' && (world !== World.id || all !== World.all)) { painting = false; if (was === 'map') arrive(); MapView.setWorld(world, all); }
+  if (v === 'map' && (world !== World.id || all !== World.all)) { painting = false; if (was === 'map') arrive(); if (cameBy?.to !== world) cameBy = null; MapView.setWorld(world, all); }
   openId = m[4] && plainOf(m[4]) ? m[4] : null; if (openId && v === 'map' && MapView.looking) { openId = null; history.replaceState(null, '', mapHash()); } // no pages while you only look
   document.body.dataset.view = v; if (!wide()) pinned = false; // on a phone the panel covers the map, so moving on closes it
   for (const n of VIEWS) $('#v-' + n).hidden = n !== v;
@@ -403,9 +422,11 @@ function draw() {
 // going through a portal: fly in, fade, arrive
 const noMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 function arrive() { const c = $('#map'); c.classList.remove('leave', 'arrive'); if (noMotion()) return; void c.offsetWidth; c.classList.add('arrive'); setTimeout(() => c.classList.remove('arrive'), 420); }
+let cameBy = null; // a shortcut you took: { to, from }, so you can go back to where it was
 function throughPortal(o) {
-  if (noMotion()) return enter(o.id); const from = World.key, { x, y, s } = MapView.view, seenFrom = { x, y, s }; MapView.show([o], 1.7); $('#map').classList.add('leave');
-  setTimeout(() => { $('#map').classList.remove('leave'); if (view === 'map' && World.key === from) { enter(o.id); setTimeout(() => setting.set('view.' + from, seenFrom), 50); } }, 240); // coming back, you find it as you left it
+  const go = () => o.toTag ? locate(o.id) : enter(o.id); cameBy = o.link ? { to: o.toTag ? homeWorld(o.id) : o.id, from: World.id } : null;
+  if (noMotion()) return go(); const from = World.key, { x, y, s } = MapView.view, seenFrom = { x, y, s }; MapView.show([o], 1.7); $('#map').classList.add('leave');
+  setTimeout(() => { $('#map').classList.remove('leave'); if (view === 'map' && World.key === from) { go(); setTimeout(() => setting.set('view.' + from, seenFrom), 50); } }, 240); // coming back, you find it as you left it
 }
 
 // the path at the top: Home › Season › Summer, and how this canvas is arranged
@@ -414,7 +435,7 @@ const modeName = () => { const w = World.record(), m = World.mode; return m === 
 function drawWhere() {
   const id = World.id, root = id === ROOT, l = SYSTEM.has(id) ? (root ? [] : [{ id, name: World.nameOf(id) }]) : [...World.path(id)], a = World.axes, el = $('#where'), doors = World.mode === 'cats'; if (World.all) l.push({ name: 'All pictures', end: true });
   el.innerHTML = `<div class="path"><button type="button" data-world="${ROOT}" ${root ? 'aria-current="page"' : ''} aria-label="Home">${ic('house', 18)}${root || !l.length ? 'Home' : ''}</button>${l.map((c, i) => `<i aria-hidden="true">›</i><button type="button" ${c.end ? 'aria-current="page"' : i === l.length - 1 ? 'data-do="about" aria-current="page"' : `data-world="${c.id}"`}>${c.icon ? mark(c.icon) : ''}${esc(c.name)}</button>`).join('')}</div>
-    ${root ? World.data().pics.length ? `<button type="button" class="how" data-world="${EVERY}">${ic('images', 18)}All pictures</button>` : '' : doors ? `<button type="button" class="how" data-do="allpics">${ic('images', 18)}All pictures</button>` : `<button type="button" class="how" data-do="arrange">${ic('chart-scatter', 18)}${esc(modeName())}</button>`}`;
+    ${cameBy?.to === id && !World.all ? `<button type="button" class="how" data-world="${cameBy.from}">${ic('arrow-left', 18)}Back to ${esc(World.nameOf(cameBy.from))}</button>` : ''}${root ? World.data().pics.length ? `<button type="button" class="how" data-world="${EVERY}">${ic('images', 18)}All pictures</button>` : '' : doors ? `<button type="button" class="how" data-do="allpics">${ic('images', 18)}All pictures</button>` : `<button type="button" class="how" data-do="arrange">${ic('chart-scatter', 18)}${esc(modeName())}</button>`}`;
   const p = $('.path', el); p.scrollLeft = p.scrollWidth;
   const empty = MapView.looking ? '' : root ? !World.objs().size && (World.data().pics.length ? '' : 'Nothing here yet. Press New to make your first category, or add pictures.') : !World.objs().size && 'This world is empty. Add pictures, or press New to make a tag or a category in it.';
   const note = empty || (a && !a.x?.marks.length && !a.y?.marks.length ? 'None of these pictures has a value for these properties yet.' : ''); $('#notags').hidden = !note; $('#notags').textContent = note || '';
@@ -462,7 +483,7 @@ function drawOverview(el) {
   const row = (id, pic, name, small, d = 0) => `<button type="button" data-see="${id}" style="--d:${d}">${pic}<span>${isCat(id) ? faceName(plainOf(id)) : esc(name)}</span><small>${small || ''}</small></button>`, sec = (t, l) => l.length ? `<div class="sec"><h3>${t}</h3><div class="side flat">${l.join('')}</div></div>` : '';
   el.innerHTML = `<div class="phead"><b class="ptitle">${esc(World.nameOf(World.id))}</b><button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button></div>
   <div class="pbody">${SYSTEM.has(World.id) ? '' : `<div class="acts"><button type="button" class="btn sm" data-do="about">${ic('pencil-line', 17)}Page of this category</button></div>`}
-    ${sec(root ? 'Categories' : 'Categories in it', doors.map(([c, d]) => row(c.id, face(c), nameOf(c), World.picsIn(c.id).length, d)))}${sec(['tags', 'cats'].includes(World.mode) ? 'Tags' : 'Groups', groups.map(o => row(o.id, swatch(o), o.name, o.count)))}${sec('Pictures standing alone', alone.slice(0, 40).map(o => row(o.ref, thumb(o), nameOf(o))))}
+    ${sec(root ? 'Categories' : 'Categories in it', [...doors, ...(root ? lands.filter(o => o.toTag).map(o => [plainOf(o.id), 0]) : [])].map(([c, d]) => row(c.id, face(c), nameOf(c), isTag(c.id) || (!root && World.objs().get(c.id)?.link) ? 'shortcut' : World.picsIn(c.id).length, d)))}${sec(['tags', 'cats'].includes(World.mode) ? 'Tags' : 'Groups', groups.map(o => row(o.id, swatch(o), o.name, o.count)))}${sec('Pictures standing alone', alone.slice(0, 40).map(o => row(o.ref, thumb(o), nameOf(o))))}
     ${doors.length + groups.length + alone.length ? '' : '<p class="hint">Nothing here yet.</p>'}
     <div class="sec"><h3>My grounds</h3>${grounds().length ? `<div class="side flat">${grounds().map(g => `<button type="button" data-ground-edit="${g.id}">${swatch(g)}<span>${esc(g.name)}</span><small>${users(g).length || ''}</small></button>`).join('')}</div>` : '<p class="hint">Open a tag or a category, choose its colour, and press Register to keep that ground for later.</p>'}</div>
     <div class="acts"><button type="button" class="btn sm" data-do="paint">${ic('palette', 17)}Background</button><button type="button" class="btn sm" data-do="newcat">${ic('plus', 17)}New category</button><button type="button" class="btn sm" data-do="newtag">${ic('tag', 17)}New tag</button>${lands.length > 1 ? `<button type="button" class="btn sm" data-do="tidy">${ic('layout-grid', 17)}Put in order</button>` : ''}</div></div>`;
@@ -545,7 +566,7 @@ function drawPanel() {
     <div class="props">
       ${photo ? fixed('tag', 'Tags', `<div class="chips">${(o.tags || []).map((t, i) => `<span class="chip"><button type="button" class="ct" data-gotag="${tagId(tagKey(t))}" title="Show this tag">${mark(World.tag(tagKey(t))?.icon)}${esc(World.labelOf(t))}</button><button type="button" data-untag="${i}" aria-label="Remove ${esc(tagName(t))}">${ic('x', 15)}</button></span>`).join('')}</div>${small('picktags', 'tag', 'Choose tags')}`) + fixed('folder', 'Categories', `<div class="chips">${World.catsOf(o).map(c => (o.cats || []).includes(c.id) ? chipOf(c, `<button type="button" data-uncat="${c.id}" aria-label="Take out of ${esc(c.name)}">${ic('x', 15)}</button>`) : chipOf(c)).join('')}</div>${small('pickcats', 'folder', 'Choose')}`) + fixed('calendar', 'Date', `<input type="date" data-f="date" value="${esc(o.date || '')}" aria-label="Date">`) : ''}
       ${tag ? fixed('folder', 'Category', `${o.cat ? `<div class="chips">${chipOf(plainOf(o.cat))}</div>` : ''}${small('tagcat', 'folder', o.cat ? 'Change' : 'Choose a category')}${small('tocat', 'door-open', 'Turn into a category')}`) : ''}
-      ${cat && !sys ? fixed('folder', 'Inside', `${o.parent && plainOf(o.parent) ? `<div class="chips">${chipOf(plainOf(o.parent))}</div>` : ''}${small('parent', 'folder', o.parent ? 'Change' : 'Put it in a category')}`) + fixed('tag', 'Its tags', `<div class="chips">${tags.map(t => chipOf(t, `<button type="button" data-uncatag="${t.id}" aria-label="Take ${esc(nameOf(t))} out">${ic('x', 15)}</button>`)).join('')}</div>${small('cattags', 'tag', 'Choose tags')}`) + fixed('boxes', 'Categories in it', `<div class="chips">${World.kidsOf(o.id).map(k => chipOf(k)).join('')}</div>${small('newsub', 'plus', 'New')}`) : ''}
+      ${cat && !sys ? fixed('folder', 'Inside', `${o.parent && plainOf(o.parent) ? `<div class="chips">${chipOf(plainOf(o.parent))}</div>` : ''}${small('parent', 'folder', o.parent ? 'Change' : 'Put it in a category')}`) + fixed('tag', 'Its tags', `<div class="chips">${tags.map(t => chipOf(t, `<button type="button" data-uncatag="${t.id}" aria-label="Take ${esc(nameOf(t))} out">${ic('x', 15)}</button>`)).join('')}</div>${small('cattags', 'tag', 'Choose tags')}`) + fixed('boxes', 'Categories in it', `<div class="chips">${World.kidsOf(o.id).map(k => chipOf(k)).join('')}</div>${small('newsub', 'plus', 'New')}`) + fixed('arrow-up-right', 'Shortcuts', `<div class="chips">${World.linksOf(o.id).map(k => chipOf(plainOf(k), `<button type="button" data-unlink="${k}" aria-label="Remove the shortcut to ${esc(wayName(k))}">${ic('x', 15)}</button>`)).join('')}</div>${small('links', 'arrow-up-right', 'Choose')}`) : ''}
       ${cat ? fixed('image', 'Cover', `${o.cover === 'none' ? '<span class="stat">Only its colour</span>' : ''}${small('cover', 'image', 'Choose')}${cover ? small('colourit', 'palette', 'Colour') : ''}`) : ''}
       ${defs}
       ${kind && !sys ? `<div>${small('newprop', 'plus', 'Add a property')}</div>` : ''}
@@ -553,8 +574,8 @@ function drawPanel() {
     ${val || sys ? '' : `<div class="sec"><h3>Note</h3><textarea data-f="note" aria-label="Note">${esc(o.note || '')}</textarea></div>`}
     ${photo ? `<div class="sec"><h3>Look on the canvas</h3>
       <div class="shapes">${shapeButtons(o.shape || 'round')}</div>
+      ${edgeRow([o])}
       <div class="checks">
-        <label><input type="checkbox" data-c="edge" ${o.edge ? 'checked' : ''}>White edge around the picture</label>
         <label><input type="checkbox" data-c="crop" ${o.fit === 'crop' ? 'checked' : ''}>When stretched, crop instead of distorting</label>
         ${lone && World.mode !== 'axes' ? `<label><input type="checkbox" data-c="back" ${lone.back ? 'checked' : ''}>Under everything else on this canvas</label>` : ''}
       </div>
@@ -615,6 +636,16 @@ panel.addEventListener('change', async e => {
   if (d.c) return patch(o.id, d.c === 'nn' ? { nn: !t.checked } : d.c === 'crop' ? { fit: t.checked ? 'crop' : 'stretch' } : { [d.c]: t.checked });
   if (d.prop) { const p = plainOf(d.prop); return saveProps([o.id], p.id, p.type === 'check' ? t.checked : p.type === 'number' ? (t.value === '' ? '' : +t.value) : t.value.trim()); }
 });
+
+// ---- the white edge and the shadow of pictures -----------------------------------------
+const edgeRow = l => { const e = Math.round(edgeOf(l[0]) * 200) / 2; return `<div class="edger"><label class="slide"><span>White edge</span><input type="range" data-ew min="0" max="25" step="0.5" value="${e}"><output>${e ? e + '%' : 'None'}</output></label><label class="ck"><input type="checkbox" data-sh ${l.every(shadowOf) ? 'checked' : ''}>Shadow on the background</label></div>`; };
+function wireEdge(box, refs) {
+  box.addEventListener('input', e => { if (!('ew' in e.target.dataset)) return; const v = +e.target.value; e.target.nextElementSibling.textContent = v ? v + '%' : 'None'; MapView.tryEdge({ refs: new Set(refs()), ew: v / 100 }); });
+  box.addEventListener('change', e => { const d = e.target.dataset, l = refs().map(plainOf).filter(Boolean);
+    if ('ew' in d) { const v = +e.target.value; MapView.tryEdge(null); save(l.map(o => ({ ...o, edge: v > 0, ew: v / 100, sh: shadowOf(o) }))); } // the shadow stays as it was: that is a choice of its own
+    if ('sh' in d) save(l.map(o => ({ ...o, sh: e.target.checked }))); });
+}
+wireEdge(panel, () => [openId]);
 
 // ---- deleting -------------------------------------------------------------------
 // Taking a tag off does not take the picture out of the category of that tag: it is put there directly.
@@ -776,7 +807,8 @@ lib.addEventListener('click', async e => {
 });
 
 // ---- around the canvas: selection bar, search --------------------------------
-let shapesOpen = false, newKind = 'cat';
+let shapesOpen = false, edgeOpen = false, newKind = 'cat';
+wireEdge($('#selbar'), () => selRefs());
 const kindHere = () => World.id === ROOT ? 'cat' : SYSTEM.has(World.id) || World.all ? 'tag' : newKind;
 function drawDeck() {
   Film.bar();
@@ -790,7 +822,7 @@ function drawDeck() {
   if (m === 'shape') return drawShapeBar(bar, modes);
   bar.classList.remove('shaper'); bar.hidden = m === 'explore'; modes.hidden = m === 'arrange' && (n > 0 || MapView.several);
   bar.classList.toggle('big2', modes.hidden); bar.classList.toggle('inserter', m === 'draw');
-  if (m === 'draw') { const k = kindHere(); bar.innerHTML = `${realCat(World.id) && !World.all ? `<div class="seg" role="group" aria-label="What to make">${[['cat', 'folder', 'Category'], ['tag', 'tag', 'Tag']].map(([v, i, t]) => `<button type="button" data-newkind="${v}" aria-pressed="${k === v}">${ic(i, 17)}${t}</button>`).join('')}</div>` : ''}<p>Tap a shape for your new ${k === 'cat' ? 'category' : 'tag'}, or draw your own outline with one finger.</p>${landButtons()}`; }
+  if (m === 'draw') { const k = kindHere(); bar.innerHTML = `${(realCat(World.id) && !World.all) || World.id === ROOT ? `<div class="seg" role="group" aria-label="What to make">${[['cat', 'folder', 'Category'], World.id !== ROOT && ['tag', 'tag', 'Tag'], ['link', 'arrow-up-right', 'Shortcut']].filter(Boolean).map(([v, i, t]) => `<button type="button" data-newkind="${v}" aria-pressed="${k === v}">${ic(i, 17)}${t}</button>`).join('')}</div>` : ''}<p>Tap a shape for your new ${k === 'cat' ? 'category' : 'tag'}, or draw your own outline with one finger.</p>${landButtons()}`; }
   else if (!modes.hidden) bar.innerHTML = '<p>Tap anything, or draw a loop around several. Two fingers move the canvas.</p>';
   else {
     const named = n === 1 && ids[0].startsWith('N:') && get(ids[0].slice(2)), all = fn => n > 0 && !named && ids.every(id => fn(get(id))), pics = all(x => x.t === 'photo'), lands = all(x => x.t === 'place'), tags = all(x => x.tag && x.group), doors = all(x => x.portal), lock = !named && MapView.locked, v = MapView.measure() || { size: 100, angle: 0 };
@@ -800,11 +832,11 @@ function drawDeck() {
     const list = named ? [t('namereset', 'refresh-cw', 'Reset', null, 'Put the name back'), t('delsel', 'trash-2', 'Hide', null, 'Hide the name')]
       : lock ? [fixedSpot ? null : t('lock', 'lock', 'Unlock'), pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), pics && t('tagsel', 'tag', 'Add tag', null, 'Add a tag')].filter(Boolean)
       : [t('several', 'list-checks', 'Several', MapView.several, 'Pick several things'), ...(!n ? [] : [
-        doors && o && t('goinsel', 'log-in', 'Enter'), lands && t('colour', 'palette', 'Colour'), lands && o && t('shapesel', 'blend', 'Shape', null, 'Edit the shape'), doors && o && t('coversel', 'image', 'Cover', null, 'Choose its cover'), tags && t('catsel', 'folder', 'Category', null, 'Choose the category'), tags && t('tocatsel', 'door-open', 'To folder', null, 'Turn into a category'), tags && World.mode === 'tags' && t('ungroup', 'layout-grid', 'Take apart', null, 'Let its pictures stand alone'), (tags || doors) && !ids.includes(NONE) && t('iconsel', 'smile-plus', 'Icon', null, 'Choose an icon or an emoji'), lands && o && !(o.nn && o.name) && t('nameit', 'type', 'Name', null, 'Pick up its name'),
-        pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), pics && t('tagsel', 'tag', 'Add tag', null, 'Add a tag'), solo && t('regroup', 'corner-down-right', 'Put back', null, 'Back on the shape of its tag'), t('fliph', 'flip-vertical-2', 'Mirror', null, 'Mirror left to right'), t('flipv', 'flip-horizontal-2', 'Flip', null, 'Flip upside down'), pics && t('dup', 'copy-plus', 'Copy', null, 'Duplicate'),
-        t('front', 'bring-to-front', 'Front', null, 'Bring to front'), t('behind', 'send-to-back', 'Back', null, 'Send to back'), t('turnlock', 'rotate-cw', 'Turning', !MapView.turnLock, MapView.turnLock ? 'Turning is off' : 'Turning is on'), t('lock', 'lock-open', 'Lock', null, 'Lock in place'), t('delsel', 'trash-2', 'Delete')])].filter(Boolean);
-    const tools = shapesOpen && pics ? `<div class="shapes">${shapeButtons(o ? o.shape || 'round' : '')}</div>` : `<div class="toolrow" style="--n:${list.length > 6 ? Math.ceil(list.length / 2) : Math.max(4, list.length)}">${list.join('')}</div>`;
-    bar.innerHTML = `<div class="r1">${first}<span class="gap"></span>${named ? '<span class="ttl">Name</span>' : o ? `<button type="button" class="btn sm" data-go="${o.ref || o.id}">Open</button>` : n ? `<span class="ttl">${n} picked</span>` : ''}<button type="button" class="btn sm pri" data-do="${shapesOpen ? 'shapes' : 'done'}">${shapesOpen ? 'Back' : 'Done'}</button></div>${tools}${also.length ? `<div class="also"><span>Same picture on</span>${also.map(q => `<button type="button" class="tagb" data-spot="${q.id}">${esc(get(q.parent).name)}</button>`).join('')}</div>` : ''}`;
+        doors && o && t('goinsel', 'log-in', 'Enter'), lands && t('colour', 'palette', 'Colour'), lands && o && !o.toTag && t('shapesel', 'blend', 'Shape', null, 'Edit the shape'), doors && o && !o.toTag && t('coversel', 'image', 'Cover', null, 'Choose its cover'), tags && t('catsel', 'folder', 'Category', null, 'Choose the category'), tags && t('tocatsel', 'door-open', 'To folder', null, 'Turn into a category'), tags && World.mode === 'tags' && t('ungroup', 'layout-grid', 'Take apart', null, 'Let its pictures stand alone'), (tags || doors) && !ids.includes(NONE) && t('iconsel', 'smile-plus', 'Icon', null, 'Choose an icon or an emoji'), lands && o && !o.toTag && !(o.nn && o.name) && t('nameit', 'type', 'Name', null, 'Pick up its name'),
+        pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), pics && t('edge', 'frame', 'Edge', null, 'White edge and shadow'), pics && t('tagsel', 'tag', 'Add tag', null, 'Add a tag'), solo && t('regroup', 'corner-down-right', 'Put back', null, 'Back on the shape of its tag'), !ids.some(id => get(id)?.toTag) && t('fliph', 'flip-vertical-2', 'Mirror', null, 'Mirror left to right'), !ids.some(id => get(id)?.toTag) && t('flipv', 'flip-horizontal-2', 'Flip', null, 'Flip upside down'), pics && t('dup', 'copy-plus', 'Copy', null, 'Duplicate'),
+        t('front', 'bring-to-front', 'Front', null, 'Bring to front'), t('behind', 'send-to-back', 'Back', null, 'Send to back'), t('turnlock', 'rotate-cw', 'Turning', !MapView.turnLock, MapView.turnLock ? 'Turning is off' : 'Turning is on'), t('lock', 'lock-open', 'Lock', null, 'Lock in place'), ids.some(id => get(id)?.link) ? t('delsel', 'trash-2', 'Remove', null, 'Remove the shortcut') : t('delsel', 'trash-2', 'Delete')])].filter(Boolean);
+    const inner = pics && (shapesOpen || edgeOpen), tools = edgeOpen && pics ? edgeRow(ids.map(get)) : shapesOpen && pics ? `<div class="shapes">${shapeButtons(o ? o.shape || 'round' : '')}</div>` : `<div class="toolrow" style="--n:${list.length > 6 ? Math.ceil(list.length / 2) : Math.max(4, list.length)}">${list.join('')}</div>`;
+    bar.innerHTML = `<div class="r1">${first}<span class="gap"></span>${named ? '<span class="ttl">Name</span>' : o ? `<button type="button" class="btn sm" data-go="${o.ref || o.id}">Open</button>` : n ? `<span class="ttl">${n} picked</span>` : ''}<button type="button" class="btn sm pri" data-do="${inner ? 'inner' : 'done'}">${inner ? 'Back' : 'Done'}</button></div>${tools}${also.length ? `<div class="also"><span>Same picture on</span>${also.map(q => `<button type="button" class="tagb" data-spot="${q.id}">${esc(get(q.parent).name)}</button>`).join('')}</div>` : ''}`;
   }
   drawShapeIcons(bar);
 }
@@ -825,7 +857,7 @@ function drawShapeBar(bar, modes) {
 $('#selbar').addEventListener('input', e => { if (e.target.id === 'reach') MapView.setReach(+e.target.value); });
 // go to the canvas where this thing can be seen, then do something with it
 const homeWorld = id => { if (isTag(id)) return World.tagObj(id)?.cat || NONE; if (isCat(id)) return id === NONE ? ROOT : plainOf(id)?.parent || ROOT; if (isVal(id)) return World.id; const o = plainOf(id); return (o && World.catsOf(o)[0]?.id) || NONE; };
-const shownAs = id => { const o = plainOf(id); if (o?.t === 'photo') return World.of(id); const v = World.objs().get(id); return v ? [v] : []; };
+const shownAs = id => { const o = plainOf(id); if (o?.t === 'photo') return World.of(id); const v = World.objs().get(id); return v && !v.toTag ? [v] : []; };
 function onCanvas(id, fn, keep) {
   const stay = shownAs(id).length && (view === 'map' || World.id !== ROOT), world = stay ? World.id : homeWorld(id); enter(world, keep && wide() ? id : null, stay ? World.all : plainOf(id).t === 'photo' && World.hasKids(world) && !(plainOf(id).tags || []).some(t => World.tag(tagKey(t))?.cat === world) && !World.direct(world).some(p => p.id === id));
   setTimeout(() => { let l = shownAs(id); if (!l.length) { toast(`${nameOf(plainOf(id))} is not on this canvas the way it is arranged now`); return; } fn(l); }, 90);
@@ -987,7 +1019,7 @@ Object.assign(MapView.on, {
   film: ref => Film.frame(ref), front: () => flown?.id,
   tap: o => { const h = $('#hits'); h.hidden = true; $('#q').blur(); if (MapView.looking) return glance(o); const on = o?.ref && o.parent && Math.max(o.w, o.h) * MapView.view.s < 24 && get(o.parent); if (on?.group) o = on; // pictures too small to aim at: the tag is meant
     if (o?.portal) throughPortal(o); else if (o?.group) centreOn(o); else if (o?.video) Film.toggle(o.ref || o.id); else if (o) openPage(o.ref || o.id); else if (openId) go('map'); },
-  select: () => { queueMicrotask(followPick); shapesOpen = false; if (MapView.mode === 'arrange' && MapView.sels.length) setting.set('knowsHold', true); drawDeck(); },
+  select: () => { queueMicrotask(followPick); shapesOpen = false; if (MapView.mode !== 'arrange' || !MapView.sels.length || !MapView.sels.every(id => get(id)?.t === 'photo')) edgeOpen = false; if (MapView.mode === 'arrange' && MapView.sels.length) setting.set('knowsHold', true); drawDeck(); },
   live: () => { const v = MapView.measure(), a = $('#szv'), b = $('#angv'); if (v && a && b) { a.textContent = v.size + '%'; b.textContent = v.angle + '°'; } },
   // dragging something over the trash button
   overBin(e) {
@@ -1000,7 +1032,7 @@ Object.assign(MapView.on, {
   // something was let go on a portal
   async dropped(after) {
     const out = new Map(), now = id => out.get(id) || plainOf(id);
-    for (const a of after) if (a.tag) out.set(a.tag, { ...now(a.tag), cat: a.cat, made: true }); else if (a.pic) out.set(a.pic, { ...now(a.pic), cats: [...new Set([...(now(a.pic).cats || []), a.cat])] });
+    for (const a of after) if (a.tag) out.set(a.tag, { ...now(a.tag), cat: a.cat, made: true }); else if (a.word) out.set(a.pic, { ...now(a.pic), tags: parseTags([...(now(a.pic).tags || []), a.word].join(',')) }); else if (a.pic) out.set(a.pic, { ...now(a.pic), cats: [...new Set([...(now(a.pic).cats || []), a.cat])] });
     if (out.size) await save([...out.values()]);
     const l = after.filter(a => a.ask), into = l[0]?.into; if (!l.length) return; const names = l.map(a => nameOf(plainOf(a.ask))).join(', ');
     if (await choose(`Put ${esc(names)} inside ${esc(World.nameOf(into))}?`, [['in', 'folder', 'Yes, make it a category inside', `You find it again when you enter ${esc(World.nameOf(into))}.`], ['stay', 'move', 'No, I only moved it']]) === 'in') { MapView.setMode('explore'); await setParent(l.map(a => a.ask), into); }
@@ -1117,12 +1149,12 @@ const DO = {
   undo: async () => { if (frozen()) return; MapView.flush(); $('#toast').hidden = true; if (await undoLast()) toast('Undone'); if (painting && !paintGone()) { readColour(); buildPaint(); } },
   reload: () => location.reload(), fit: () => MapView.showAll(), zin: () => MapView.zoom(1.7), zout: () => MapView.zoom(1 / 1.7),
   close: () => { pin(false); go(view, null, folder); }, panel: togglePanel, overview: showList,
-  about: () => openId === World.id ? DO.close() : go('map', World.id), arrange: arrangeWindow, tidy, allpics: () => enter(World.id, null, true), goin: () => enter(openId), goinsel: () => { const id = MapView.sels[0]; MapView.setMode('explore'); enter(id); },
+  about: () => openId === World.id ? DO.close() : go('map', World.id), arrange: arrangeWindow, tidy, allpics: () => enter(World.id, null, true), goin: () => enter(openId), goinsel: () => { const o = get(MapView.sels[0]); MapView.setMode('explore'); throughPortal(o); },
   register: () => { const o = plainOf(openId); return registerGround(o, [o.id]); }, regupdate: () => { const o = plainOf(openId); return changeGround(get(o.gid), lookOf(o)); },
   regpaint: () => { const l = Array.isArray(painting) ? painting : [], p = plainOf(l[0]); return registerGround({ color: rgbToHex(rgb), op: opac, edge: p ? hasEdge(p) : false }, l); }, delete: deleteOpen, light: lightbox,
   locate: () => locate(openId, true),
   arrangeit: () => onCanvas(openId, ([v]) => { MapView.setMode('arrange'); MapView.select(v.id); drawDeck(); MapView.show([v], v.ref ? .4 : .7); }, true),
-  picktags: () => pickTags(plainOf(openId)), pickcats: () => pickCats([plainOf(openId)]), tagcat: () => pickTagCat([openId]), tocat: () => tagToCat([openId]), tocatsel: () => tagToCat(MapView.sels), tocatrows: () => tagToCat([...tagsPicked]), parent: () => pickParent(plainOf(openId)), cattags: () => pickCatTags(openId), cover: () => pickCover(openId),
+  picktags: () => pickTags(plainOf(openId)), pickcats: () => pickCats([plainOf(openId)]), tagcat: () => pickTagCat([openId]), tocat: () => tagToCat([openId]), tocatsel: () => tagToCat(MapView.sels), tocatrows: () => tagToCat([...tagsPicked]), parent: () => pickParent(plainOf(openId)), cattags: () => pickCatTags(openId), cover: () => pickCover(openId), links: () => pickLinks(openId),
   tagsel: () => { MapView.flush(); return addTags(selRefs()); }, catsel: () => pickTagCat(MapView.sels), coversel: () => pickCover(MapView.sels[0]),
   ungroup: async () => { const ids = MapView.sels, w = World.record(); MapView.setMode('explore'); await save([{ ...w, loose: [...new Set([...(w.loose || []), ...ids])] }]); MapView.showAll(); toast('Its pictures stand alone here. The tag stays', { undo: true }); },
   regroup: async () => { const at = { ...World.places() }; for (const id of selRefs()) if (at[id]) delete at[id]; MapView.setMode('explore'); await save([World.placed(at)]); toast('Back on the shape of its tag', { undo: true }); },
@@ -1135,7 +1167,7 @@ const DO = {
   maketags: makeTyped, picktagrows: () => { tagPicking = !tagPicking; tagsPicked.clear(); drawTagList(); }, alltagrows: () => { const l = tagRows(), every = l.every(id => tagsPicked.has(id)); l.forEach(id => every ? tagsPicked.delete(id) : tagsPicked.add(id)); drawTagList(); },
   cattagrows: () => pickTagCat([...tagsPicked]), deltagrows: () => deleteThings([...tagsPicked]),
   pick: () => { picking = !picking; picked.clear(); drawLibrary(); }, more: () => { limit += 300; drawLibrary(); },
-  shapes: () => { shapesOpen = !shapesOpen; drawDeck(); },
+  shapes: () => { shapesOpen = !shapesOpen; edgeOpen = false; drawDeck(); }, edge: () => { edgeOpen = true; shapesOpen = false; drawDeck(); }, inner: () => { shapesOpen = edgeOpen = false; drawDeck(); },
   paint: () => { if (painting === 'ground') painting = false; else openPaint('ground'); drawDeck(); }, paintclose: () => { painting = false; drawDeck(); },
   paintreset: async () => { await setBack({ color: null }); MapView.tryColour(null); readColour(); showPaint(); },
   colour: () => { openPaint(MapView.sels); drawDeck(); MapView.reveal(); },
@@ -1154,7 +1186,8 @@ const DO = {
   delsel: async () => {
     const ids = MapView.sels; if (!ids.length) return;
     if (ids[0].startsWith('N:')) { const p = plainOf(ids[0].slice(2)); MapView.setMode('explore'); await save([{ ...p, nn: true }]); return toast(`The name of ${p.name || nameOf(p)} is hidden`, { undo: true }); }
-    await deleteThings(ids);
+    const links = ids.filter(id => get(id)?.link), rest = ids.filter(id => !links.includes(id)); if (links.length) { MapView.setMode('explore'); await dropLinks(World.id, links); } // only the shortcut goes, never the category
+    if (rest.length) await deleteThings(rest);
   },
   syncnow: () => Sync.run(), disconnect: async () => { if (await ask('Disconnect this device?', '<p>Everything stays here and on GitHub. This device just stops following the other one.</p>', 'Disconnect', { danger: true })) { await Sync.disconnect(); drawData(); } },
   reconnect: () => { const b = $('#v-data .box'); b.innerHTML = '<h2>Change the key</h2>' + connectForm(); },
@@ -1166,6 +1199,7 @@ document.addEventListener('click', e => {
   const d = b.dataset;
   if (d.do) return DO[d.do]();
   if (d.mode) { shapesOpen = false; if (openId && innerWidth <= 820) go('map'); MapView.setMode(MapView.mode === d.mode && d.mode !== 'explore' ? 'explore' : d.mode); return drawDeck(); }
+  if (d.newkind === 'link') return void pickLinks(World.id);
   if (d.newkind) { newKind = d.newkind; return drawDeck(); }
   if (d.world) { onTags = []; return enter(d.world); }
   if (d.restore) return void restoreBin(d.restore).then(() => toast('Restored', { undo: true }));
@@ -1190,6 +1224,7 @@ document.addEventListener('click', e => {
   if (d.shape) return patch(openId, { shape: d.shape });
   if (d.untag) return void save([keepCat(o, o.tags.filter((_, i) => i !== +d.untag))]);
   if (d.uncat) return patch(o.id, { cats: o.cats.filter(c => c !== d.uncat) });
+  if (d.unlink) return void dropLinks(o.id, [d.unlink]);
   if (d.uncatag) return void save([{ ...World.tagObj(d.uncatag), cat: null, made: true }]);
   if (d.star) return saveProps([o.id], d.star, (o.props || {})[d.star] === +d.n ? '' : +d.n);
   if (d.ev) return void editValue([o.id], S.objs.get(d.ev));
