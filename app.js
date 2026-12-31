@@ -156,7 +156,7 @@ async function newCat(parent, s) {
   if (parent === undefined) parent = realCat(World.id) ? World.id : null;
   const f = await ask('New category', `${nameField('Name', 'Season')}${catTree().length ? catField('Inside', parent, 'Nothing, it is a main category') : ''}<p class="hint">It becomes a portal. Its canvas shows every picture that has one of its tags.</p>`, 'Create'), name = f?.get('name').replace(/\s+/g, ' ').trim(); if (!name) return;
   const up = f.get('cat') || null, twin = World.kidsOf(up).find(c => fold(c.name) === fold(name)); if (twin) { toast(`${twin.name} already exists there`); return locate(twin.id); }
-  const id = newId('C', S.objs), here = view === 'map' && (up || ROOT) === World.id;
+  const id = newId('C', S.objs), here = view === 'map' && !World.lens && (up || ROOT) === World.id;
   await save([{ id, t: 'cat', name, parent: up, note: '', props: {}, added: Date.now(), ...lookFrom(s) }, ...(here ? spotFor(id, s) : [])]);
   toast(`${name} created`, { undo: true }); if (here && World.all) return enter(up); if (here) { MapView.hold(id); drawDeck(); if (s) MapView.reveal(); else MapView.show([get(id)], .5); }
 }
@@ -169,7 +169,7 @@ async function newTag(s, cat) {
     const t = twins[0], to = cat ? pathName(cat) : 'no category', w = await choose(`There is already a tag ${esc(name)}`, [['use', 'corner-down-right', `Move it to ${esc(to)}`, `It is in ${esc(t.cat ? pathName(t.cat) : 'no category')} now, on ${plural(t.pics.length, 'picture')}.`], ['new', 'plus', 'Make a separate tag', 'Same name, another meaning. They never mix.']]);
     if (!w) return; if (w === 'use') { await save([{ ...World.tagObj(t.id), cat, made: true }]); toast(`${name} is now in ${to}`, { undo: true }); return locate(t.id); } word = apart(name);
   } else if (World.tag(tagKey(name))) word = apart(name);
-  const o = tagRecord(word, cat), m = s && Math.sqrt(s.w * s.h), here = view === 'map' && (World.mode === 'cats' ? cat === World.id : World.mode === 'tags') && (World.id === EVERY || (cat ? World.sub(World.id).has(cat) : World.id === NONE));
+  const o = tagRecord(word, cat), m = s && Math.sqrt(s.w * s.h), here = view === 'map' && !World.lens && (World.mode === 'cats' ? cat === World.id : World.mode === 'tags') && (World.id === EVERY || (cat ? World.sub(World.id).has(cat) : World.id === NONE));
   await save([{ ...o, color: setting.get('fill', '#ffd166'), ...(s ? { ...lookFrom(s), fit: false, pu: Math.min(34, m / 4) / m } : {}) }, ...(here ? spotFor(o.id, s) : [])]);
   if (here && s) { MapView.hold(o.id); openPaint([o.id]); drawDeck(); MapView.reveal(); toast(`${name} created. Choose its colour`); } else toast(`${name} created`, { undo: true });
 }
@@ -215,17 +215,22 @@ function linkItems(skip, id) { // every category with its own tags under it, the
   for (let k = l.length - 1; k >= 0; k--) if (l[k].off && !((l[k + 1]?.d || 0) > l[k].d)) l.splice(k, 1); return l; // one that cannot be chosen is only shown above the things inside it
 }
 async function pickLinks(id) {
-  const w = World.record(id), was = World.linksOf(id), skip = new Set([id, ...World.kidsOf(id === ROOT ? null : id).map(c => c.id)]), items = linkItems(skip, id); if (!items.some(i => !i.off)) return toast('There is no other category or tag yet');
-  const r = await pickFrom(`Shortcuts in ${esc(World.nameOf(id))}`, items, was, { hint: 'Choose categories, or tags of other categories. They stay where they are. You get a portal to them here.' }); if (!r) return;
-  const fresh = r.ids.filter(x => !was.includes(x)), here = view === 'map' && World.id === id && !World.all, next = { ...w, links: r.ids }; if (!fresh.length && r.ids.length === was.length) return;
+  const w = World.record(id), was = World.linksOf(id), old = World.onlyOf(id), skip = new Set([id, ...World.kidsOf(id === ROOT ? null : id).map(c => c.id)]), items = linkItems(skip, id); if (!items.some(i => !i.off)) return toast('There is no other category or tag yet');
+  const r = await pickFrom(`Shortcuts in ${esc(World.nameOf(id))}`, items, was, { hint: 'Choose categories, or tags of other categories. They stay where they are. You get a portal to them here.', more: id === ROOT ? '' : `<label class="ck onlyck"><input type="checkbox" name="only" ${old.length && old.length === was.length ? 'checked' : ''}><span>Show only the pictures that are also in ${esc(World.nameOf(id))}</span></label>` }); if (!r) return;
+  const tick = !!r.form.get('only'), first = old.length > 0 && old.length === was.length, cut = id === ROOT ? [] : r.ids.filter(x => tick !== first || !was.includes(x) ? tick : old.includes(x)); // changing the box counts for all of them, otherwise only for the new ones
+  const fresh = r.ids.filter(x => !was.includes(x)), here = view === 'map' && World.id === id && !World.all && !World.lens, next = { ...w, links: r.ids, only: cut }; if (!fresh.length && r.ids.length === was.length && cut.length === old.length && cut.every(x => old.includes(x))) return;
   if (here && fresh.length) { // beside what is already there, so nothing has to move
     const l = [...World.objs().values()].filter(o => o.x != null), at = { ...World.places() }, x0 = l.length ? Math.max(...l.map(o => o.x + Math.max(o.w, o.h) / 2)) + 130 : 0, ys = l.map(o => o.y), mid = l.length ? (Math.min(...ys) + Math.max(...ys)) / 2 : 0;
-    fresh.forEach((x, i) => { at[x] = { x: Math.round(x0 + Math.floor(i / 3) * 186), y: Math.round(mid + (i % 3 - (Math.min(3, fresh.length) - 1) / 2) * 226) }; }); Object.assign(next, World.placed(at), { links: r.ids });
+    fresh.forEach((x, i) => { at[x] = { x: Math.round(x0 + Math.floor(i / 3) * 186), y: Math.round(mid + (i % 3 - (Math.min(3, fresh.length) - 1) / 2) * 226) }; }); Object.assign(next, World.placed(at), { links: r.ids, only: cut });
   }
   if (here) MapView.setMode('explore'); await save([next]); if (here && fresh.length) MapView.showAll();
   toast(fresh.length ? `${fresh.length === 1 ? 'Shortcut to ' + wayName(fresh[0]) : fresh.length + ' shortcuts'} added` : 'Saved', { undo: true });
 }
-async function dropLinks(id, gone) { const w = World.record(id); await save([{ ...w, links: (w.links || []).filter(x => !gone.includes(x)) }]); toast(`Shortcut to ${gone.map(wayName).join(', ')} removed. ${gone.length > 1 ? 'They stay where they are' : isTag(gone[0]) ? 'The tag stays' : 'The category stays'}`, { undo: true }); }
+async function setOnly(id, ids, on) { // a filtered shortcut shows only the pictures that also belong to the category it stands in
+  const w = World.record(id), l = (w.only || []).filter(x => !ids.includes(x)); await save([{ ...w, only: on ? [...l, ...ids] : l }]);
+  toast(`${ids.map(wayName).join(', ')}: ${on ? 'only pictures that are also in ' + World.nameOf(id) : 'all pictures'}`, { undo: true });
+}
+async function dropLinks(id, gone) { const w = World.record(id); await save([{ ...w, links: (w.links || []).filter(x => !gone.includes(x)), only: (w.only || []).filter(x => !gone.includes(x)) }]); toast(`Shortcut to ${gone.map(wayName).join(', ')} removed. ${gone.length > 1 ? 'They stay where they are' : isTag(gone[0]) ? 'The tag stays' : 'The category stays'}`, { undo: true }); }
 
 async function pickCatTags(id) { // all the tags of one category at once
   const was = World.tags().filter(t => t.cat === id).map(t => t.id), r = await pickFrom(`Tags in ${esc(World.nameOf(id))}`, World.tags().sort((a, b) => a.name.localeCompare(b.name)).map(t => ({ id: t.id, name: t.name, html: `${esc(t.name)}${t.cat && t.cat !== id ? ` <small>${esc(pathName(t.cat))}</small>` : ''}`, icon: mini({ id: t.id, color: t.color, icon: t.icon }) })), was, { create: true, hint: 'A tag has one category. Choosing it here takes it out of the other one.' }); if (!r) return;
@@ -349,7 +354,8 @@ async function addFiles(files, dest = currentCat()) {
   prev.forEach(URL.revokeObjectURL);
   if (f) await addItems(files.map(file => ({ file })), f);
 }
-const whereAndTags = dest => `${catTree().length ? catField('Category', dest) : ''}
+const lensFor = cat => view === 'map' && World.lens && cat === (realCat(World.id) ? World.id : null) ? World.lens : null; // seen through a filter, a new picture belongs to both, or you would not see it
+const whereAndTags = dest => `${catTree().length ? catField('Category', dest) : ''}${lensFor(dest) ? `<p class="hint">If you keep this category, they also go into ${esc(World.nameOf(World.lens))}, because you are looking at its filtered shortcut.</p>` : ''}
     ${tagPick('tags', currentTag(), 'Tags for all of them')}`;
 
 // The two ways to add: a file from this device, or the address of a picture online.
@@ -419,9 +425,9 @@ async function addUrls(start = '', dest = currentCat()) {
 
 // both ways end here
 async function addItems(items, f) {
-  const tags = pickedTags(f, 'tags'), cat = f.get('cat') || null, known = new Set(live('photo').flatMap(o => [o.hash, o.link]).filter(Boolean)), made = [];
+  const tags = pickedTags(f, 'tags'), cat = f.get('cat') || null, both = lensFor(cat), known = new Set(live('photo').flatMap(o => [o.hash, o.link]).filter(Boolean)), made = [];
   let twice = 0, bad = 0, full = false;
-  const object = (id, i, more) => ({ id, t: 'photo', shape: newShape(), fit: 'stretch', tags, cats: cat ? [cat] : [], props: {}, note: '', added: Date.now() + i, ...more });
+  const object = (id, i, more) => ({ id, t: 'photo', shape: newShape(), fit: 'stretch', tags, cats: [...new Set([cat, both].filter(Boolean))], props: {}, note: '', added: Date.now() + i, ...more });
   for (const [i, { file, link, name, src, w, h }] of items.entries()) {
     if (items.length > 2) toast(`Adding ${i + 1} of ${items.length}`);
     try {
@@ -449,19 +455,20 @@ function currentTag() { const id = openId || (view === 'map' && MapView.focus), 
 // ---- where we are: #map@C-SUMMR/P-7K3QX, #library@C-SUMMR/P-7K3QX, #db/E-… -----------
 let view = 'map', openId = null, folder = 'all';
 const VIEWS = ['map', 'library', 'taglist', 'db', 'data'];
-const mapHash = (id, world = World.id, all = world === World.id && World.all) => '#map' + (world === ROOT ? '' : '@' + world + (all ? '~' : '')) + // ~ : its pictures instead of its subcategories
+const mapHash = (id, world = World.id, all = world === World.id && World.all, by = world === World.id ? World.lens : null) => '#map' + (world === ROOT ? '' : '@' + world + (all ? '~' : '') + (by ? '!' + by : '')) + // !: seen through a filtered shortcut of that category
+  // ~ : its pictures instead of its subcategories
   (id ? '/' + id : '');
 const go = (v, id, f) => { const h = v === 'map' ? mapHash(id) : '#' + v + (v === 'library' && f && f !== 'all' ? '@' + f : '') + (id ? '/' + id : ''); if (location.hash !== h) location.hash = h; else route(); };
 const openPage = id => go(view === 'data' ? 'map' : view, id, folder);
-const enter = (world, id, all = false) => { const h = mapHash(id, world, all); if (location.hash !== h) location.hash = h; else route(); };
+const enter = (world, id, all = false, by) => { const h = mapHash(id, world, all, by); if (location.hash !== h) location.hash = h; else route(); };
 function route() {
   endPlace();
-  const m = /^#(map|library|taglist|db|data)(?:@([\w-]+)(~)?)?(?:\/([\w-]+))?/.exec(location.hash) || [0, 'map'], v = m[1], was = view, world = m[2] || ROOT, all = !!m[3] && World.hasKids(world);
-  if (v !== 'map' || world !== World.id || all !== World.all || (m[4] && (!wide() || m[4] === Film.id))) Film.stop();
+  const m = /^#(map|library|taglist|db|data)(?:@([\w-]+)(~)?(?:!([\w-]+))?)?(?:\/([\w-]+))?/.exec(location.hash) || [0, 'map'], v = m[1], was = view, world = m[2] || ROOT, all = !!m[3] && World.hasKids(world), by = v === 'map' && realCat(m[4]) ? m[4] : null;
+  if (v !== 'map' || world !== World.id || all !== World.all || by !== World.lens || (m[5] && (!wide() || m[5] === Film.id))) Film.stop();
   view = v; if (v === 'library') folder = m[2] || 'all';
-  if (v === 'map' && (world !== World.id || all !== World.all)) { painting = false; if (was === 'map') arrive(); if (cameBy?.to !== world) cameBy = null; MapView.setWorld(world, all); }
-  openId = m[4] && plainOf(m[4]) ? m[4] : null; if (openId && v === 'map' && MapView.looking) { openId = null; history.replaceState(null, '', mapHash()); } // no pages while you only look
-  document.body.dataset.view = v; if (!wide()) pinned = false; // on a phone the panel covers the map, so moving on closes it
+  if (v === 'map' && (world !== World.id || all !== World.all || by !== World.lens)) { painting = false; if (was === 'map') arrive(); if (cameBy?.to !== world) cameBy = null; MapView.setWorld(world, all, by); }
+  openId = m[5] && plainOf(m[5]) ? m[5] : null; if (openId && v === 'map' && MapView.looking) { openId = null; history.replaceState(null, '', mapHash()); } // no pages while you only look
+  document.body.dataset.view = v; document.body.toggleAttribute('data-lens', !!World.lens); if (!wide()) pinned = false; // on a phone the panel covers the map, so moving on closes it
   for (const n of VIEWS) $('#v-' + n).hidden = n !== v;
   $$('.top nav a').forEach(a => a.dataset.v === v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   if (was !== v) picked.clear(), tagsPicked.clear(), picking = tagPicking = false;
@@ -471,6 +478,7 @@ addEventListener('hashchange', route);
 function draw() {
   if (view === 'map') {
     World.objs(); const h = /^#map@([\w-]+)/.exec(location.hash)?.[1]; if (h && h !== World.id && !SYSTEM.has(h) && !realCat(h)) { history.replaceState(null, '', mapHash()); openId = null; MapView.setWorld(World.id); } // the category you were in is gone
+    else if (!World.lens && /^#map@[^/]*!/.test(location.hash)) history.replaceState(null, '', mapHash(openId)); // the category the filter came from is gone
     queueMicrotask(World.settle); drawWhere();
   }
   $('.top nav [data-v=map]').href = view === 'map' ? '#map' : mapHash(); // pressing it again goes to Home
@@ -483,31 +491,32 @@ const noMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 function arrive() { const c = $('#map'); c.classList.remove('leave', 'arrive'); if (noMotion()) return; void c.offsetWidth; c.classList.add('arrive'); setTimeout(() => c.classList.remove('arrive'), 420); }
 let cameBy = null; // a shortcut you took: { to, from }, so you can go back to where it was
 function throughPortal(o) {
-  const go = () => o.toTag ? locate(o.id) : enter(o.id); cameBy = o.link ? { to: o.toTag ? homeWorld(o.id) : o.id, from: World.id } : null;
+  const by = o.only ? World.id : o.link ? null : World.lens, go = () => o.toTag ? locate(o.id, false, by) : enter(o.id, null, false, by); cameBy = o.link && !by ? { to: o.toTag ? homeWorld(o.id) : o.id, from: World.id } : null;
   if (noMotion()) return go(); const from = World.key, { x, y, s } = MapView.view, seenFrom = { x, y, s }; MapView.show([o], 1.7); $('#map').classList.add('leave');
   setTimeout(() => { $('#map').classList.remove('leave'); if (view === 'map' && World.key === from) { go(); setTimeout(() => setting.set('view.' + from, seenFrom), 50); } }, 240); // coming back, you find it as you left it
 }
 
 // the path at the top: Home › Season › Summer, and how this canvas is arranged
 const byOf = m => m.startsWith('by:') ? columnOf('photo', m.slice(3)) : null;
-const modeName = () => { const w = World.record(), m = World.mode; return m === 'free' ? 'Each alone' : m === 'axes' ? [w.ax, w.ay].map(id => columnOf('photo', id)?.name).filter(Boolean).join(' × ') || 'Two properties' : byOf(m) ? 'By ' + byOf(m).name.toLowerCase() : 'By tag'; };
+const modeName = () => { const w = World.canvas(), m = World.mode; return m === 'free' ? 'Each alone' : m === 'axes' ? [w.ax, w.ay].map(id => columnOf('photo', id)?.name).filter(Boolean).join(' × ') || 'Two properties' : byOf(m) ? 'By ' + byOf(m).name.toLowerCase() : 'By tag'; };
 function drawWhere() {
   const id = World.id, root = id === ROOT, l = SYSTEM.has(id) ? (root ? [] : [{ id, name: World.nameOf(id) }]) : [...World.path(id)], a = World.axes, el = $('#where'), doors = World.mode === 'cats'; if (World.all) l.push({ name: 'All pictures', end: true });
+  const backs = `${World.lens ? `<button type="button" class="how" data-world="${World.lens}" aria-label="Back to ${esc(World.nameOf(World.lens))}">${ic('arrow-left', 18)}Back<span class="wideonly">to ${esc(World.nameOf(World.lens))}</span></button><button type="button" class="how lens" data-do="lensoff" aria-label="Only pictures that are also in ${esc(World.nameOf(World.lens))}. Press to show all pictures" title="Show all pictures">${ic('list-filter', 18)}Also in ${esc(World.nameOf(World.lens))}${ic('x', 16)}</button>` : cameBy?.to === id && !World.all ? `<button type="button" class="how" data-world="${cameBy.from}">${ic('arrow-left', 18)}Back to ${esc(World.nameOf(cameBy.from))}</button>` : ''}`;
   el.innerHTML = `<div class="path"><button type="button" data-world="${ROOT}" ${root ? 'aria-current="page"' : ''} aria-label="Home">${ic('house', 18)}${root || !l.length ? 'Home' : ''}</button>${l.map((c, i) => `<i aria-hidden="true">›</i><button type="button" ${c.end ? 'aria-current="page"' : i === l.length - 1 ? 'data-do="about" aria-current="page"' : `data-world="${c.id}"`}>${c.icon ? mark(c.icon) : ''}${esc(c.name)}</button>`).join('')}</div>
-    ${cameBy?.to === id && !World.all ? `<button type="button" class="how" data-world="${cameBy.from}">${ic('arrow-left', 18)}Back to ${esc(World.nameOf(cameBy.from))}</button>` : ''}${root ? World.data().pics.length ? `<button type="button" class="how" data-world="${EVERY}">${ic('images', 18)}All pictures</button>` : '' : doors ? `<button type="button" class="how" data-do="allpics">${ic('images', 18)}All pictures</button>` : `<button type="button" class="how" data-do="arrange">${ic('chart-scatter', 18)}${esc(modeName())}</button>`}`;
+    ${World.lens ? '' : backs}${root ? World.data().pics.length ? `<button type="button" class="how" data-world="${EVERY}">${ic('images', 18)}All pictures</button>` : '' : doors ? `<button type="button" class="how" data-do="allpics">${ic('images', 18)}All pictures</button>` : `<button type="button" class="how" data-do="arrange">${ic('chart-scatter', 18)}${esc(modeName())}</button>`}${World.lens ? backs : ''}`;
   const p = $('.path', el); p.scrollLeft = p.scrollWidth;
-  const empty = MapView.looking ? '' : root ? !World.objs().size && (World.data().pics.length ? '' : 'Nothing here yet. Press New to make your first category, or add pictures.') : !World.objs().size && 'This world is empty. Add pictures, or press New to make a tag or a category in it.';
+  const empty = World.lens ? !World.objs().size && `No picture here is also in ${World.nameOf(World.lens)} yet.` : MapView.looking ? '' : root ? !World.objs().size && (World.data().pics.length ? '' : 'Nothing here yet. Press New to make your first category, or add pictures.') : !World.objs().size && 'This world is empty. Add pictures, or press New to make a tag or a category in it.';
   const note = empty || (a && !a.x?.marks.length && !a.y?.marks.length ? 'None of these pictures has a value for these properties yet.' : ''); $('#notags').hidden = !note; $('#notags').textContent = note || '';
   if (a?.without && !note) el.insertAdjacentHTML('beforeend', `<span class="how off">${a.without} without a value</span>`);
 }
 async function tidy() { const mine = new Set([...World.objs().values()].map(o => o.ref || o.id)); await save([World.placed(Object.fromEntries(Object.entries(World.places()).filter(([k]) => !mine.has(k))))]); await World.settle(); MapView.showAll(); toast('Everything is in order', { undo: true }); }
 async function arrangeWindow() {
-  const w = World.record(), m = World.mode, tag = (w.loose || []).map(World.tagObj).filter(Boolean), sel = (v, i, b, s) => [v, i, b + (v === m || (v === 'by' && byOf(m)) ? ' ✓' : ''), s];
+  const w = World.canvas(), m = World.mode, tag = (w.loose || []).map(World.tagObj).filter(Boolean), sel = (v, i, b, s) => [v, i, b + (v === m || (v === 'by' && byOf(m)) ? ' ✓' : ''), s];
   const c = await choose('How should this canvas be arranged?', [sel('tags', 'tag', 'On the shapes of their tags', 'Each tag is a shape that carries its pictures.'), sel('free', 'image', 'Each picture alone', 'Put every picture where you want.'), sel('by', 'columns-3', 'Grouped by a property', byOf(m) ? `Now: ${esc(byOf(m).name)}` : 'One shape for each value: mood, place, year…'), sel('axes', 'chart-scatter', 'Spread over two properties', 'One goes from left to right, the other upwards.'),
     tag.length && ['back', 'group', 'Put shapes back together', esc(tag.map(nameOf).join(', '))], ['tidy', 'layout-grid', 'Put everything in order again', 'Forgets where you placed things on this canvas.']]); if (!c) return;
-  const set = change => save([{ ...World.record(), ...change }]).then(() => MapView.showAll());
+  const set = change => save([World.withCanvas(change)]).then(() => MapView.showAll());
   if (c === 'tags' || c === 'free') return set({ mode: c });
-  if (c === 'back') return set({ loose: [], mode: 'tags', at: Object.fromEntries(Object.entries(w.at || {}).map(([k, v]) => [k, v.solo ? { ...v, solo: undefined } : v])) });
+  if (c === 'back') return set({ loose: [], mode: 'tags', at: Object.fromEntries(Object.entries(World.places()).map(([k, v]) => [k, v.solo ? { ...v, solo: undefined } : v])) });
   if (c === 'tidy') return tidy();
   if (c === 'by') {
     const r = await pickFrom('Group by', columnsOf('photo').filter(canGroup).map(p => ({ id: p.id, name: p.name, icon: ic(iconOf(p), 18) })), byOf(m) ? [byOf(m).id] : [], { one: true, create: true, hint: 'Type a new name to make a new property.', ok: 'Group' }); if (!r) return;
@@ -542,7 +551,7 @@ function drawOverview(el) {
   const row = (id, pic, name, small, d = 0) => `<button type="button" data-see="${id}" style="--d:${d}">${pic}<span>${isCat(id) ? faceName(plainOf(id)) : esc(name)}</span><small>${small || ''}</small></button>`, sec = (t, l) => l.length ? `<div class="sec"><h3>${t}</h3><div class="side flat">${l.join('')}</div></div>` : '', cats = doors.map(([c, d]) => ({ id: c.id, name: c.name, d, c })), deep = cats.some(i => i.d);
   el.innerHTML = `<div class="phead"><b class="ptitle">${esc(World.nameOf(World.id))}</b><button type="button" class="ib" data-do="close" aria-label="Close">${ic('x')}</button></div>
   <div class="pbody">${SYSTEM.has(World.id) ? '' : `<div class="acts"><button type="button" class="btn sm" data-do="about">${ic('pencil-line', 17)}Page of this category</button></div>`}
-    ${sec(root ? `Categories${foldAllBtn(cats)}` : 'Categories in it', [...foldRows(cats), ...(root ? lands.filter(o => o.toTag).map(o => ({ id: o.id, d: 0, c: plainOf(o.id) })) : [])].map(i => { const h = row(i.id, face(i.c), nameOf(i.c), isTag(i.id) || (!root && World.objs().get(i.id)?.link) ? 'shortcut' : World.picsIn(i.id).length); return deep ? `<div class="siderow" style="--d:${i.d}">${foldBtn(i, i.name || '')}${h}</div>` : h; }))}${sec(['tags', 'cats'].includes(World.mode) ? 'Tags' : 'Groups', groups.map(o => row(o.id, swatch(o), o.name, o.count)))}${sec('Pictures standing alone', alone.slice(0, 40).map(o => row(o.ref, thumb(o), nameOf(o))))}
+    ${sec(root ? `Categories${foldAllBtn(cats)}` : 'Categories in it', [...foldRows(cats), ...(root ? lands.filter(o => o.toTag).map(o => ({ id: o.id, d: 0, c: plainOf(o.id) })) : [])].map(i => { const h = row(i.id, face(i.c), nameOf(i.c), isTag(i.id) || (!root && World.objs().get(i.id)?.link) ? 'shortcut' : World.seenIn(i.id).length); return deep ? `<div class="siderow" style="--d:${i.d}">${foldBtn(i, i.name || '')}${h}</div>` : h; }))}${sec(['tags', 'cats'].includes(World.mode) ? 'Tags' : 'Groups', groups.map(o => row(o.id, swatch(o), o.name, o.count)))}${sec('Pictures standing alone', alone.slice(0, 40).map(o => row(o.ref, thumb(o), nameOf(o))))}
     ${doors.length + groups.length + alone.length ? '' : '<p class="hint">Nothing here yet.</p>'}
     <div class="sec"><h3>My grounds</h3>${grounds().length ? `<div class="side flat">${grounds().map(g => `<button type="button" data-ground-edit="${g.id}">${swatch(g)}<span>${esc(g.name)}</span><small>${users(g).length || ''}</small></button>`).join('')}</div>` : '<p class="hint">Open a tag or a category, choose its colour, and press Register to keep that ground for later.</p>'}</div>
     <div class="acts"><button type="button" class="btn sm" data-do="paint">${ic('palette', 17)}Background</button><button type="button" class="btn sm" data-do="newcat">${ic('plus', 17)}New category</button><button type="button" class="btn sm" data-do="newtag">${ic('tag', 17)}New tag</button>${lands.length > 1 ? `<button type="button" class="btn sm" data-do="tidy">${ic('layout-grid', 17)}Put in order</button>` : ''}</div></div>`;
@@ -625,7 +634,7 @@ function drawPanel() {
     <div class="props">
       ${photo ? fixed('tag', 'Tags', `<div class="chips">${(o.tags || []).map((t, i) => `<span class="chip"><button type="button" class="ct" data-gotag="${tagId(tagKey(t))}" title="Show this tag">${mark(World.tag(tagKey(t))?.icon)}${esc(World.labelOf(t))}</button><button type="button" data-untag="${i}" aria-label="Remove ${esc(tagName(t))}">${ic('x', 15)}</button></span>`).join('')}</div>${small('picktags', 'tag', 'Choose tags')}`) + fixed('folder', 'Categories', `<div class="chips">${World.catsOf(o).map(c => (o.cats || []).includes(c.id) ? chipOf(c, `<button type="button" data-uncat="${c.id}" aria-label="Take out of ${esc(c.name)}">${ic('x', 15)}</button>`) : chipOf(c)).join('')}</div>${small('pickcats', 'folder', 'Choose')}`) + fixed('calendar', 'Date', `<input type="date" data-f="date" value="${esc(o.date || '')}" aria-label="Date">`) : ''}
       ${tag ? fixed('folder', 'Category', `${o.cat ? `<div class="chips">${chipOf(plainOf(o.cat))}</div>` : ''}${small('tagcat', 'folder', o.cat ? 'Change' : 'Choose a category')}${small('tocat', 'door-open', 'Turn into a category')}`) : ''}
-      ${cat && !sys ? fixed('folder', 'Inside', `${o.parent && plainOf(o.parent) ? `<div class="chips">${chipOf(plainOf(o.parent))}</div>` : ''}${small('parent', 'folder', o.parent ? 'Change' : 'Put it in a category')}`) + fixed('tag', 'Its tags', `<div class="chips">${tags.map(t => chipOf(t, `<button type="button" data-uncatag="${t.id}" aria-label="Take ${esc(nameOf(t))} out">${ic('x', 15)}</button>`)).join('')}</div>${small('cattags', 'tag', 'Choose tags')}`) + fixed('boxes', 'Categories in it', `<div class="chips">${World.kidsOf(o.id).map(k => chipOf(k)).join('')}</div>${small('newsub', 'plus', 'New')}`) + fixed('arrow-up-right', 'Shortcuts', `<div class="chips">${World.linksOf(o.id).map(k => chipOf(plainOf(k), `<button type="button" data-unlink="${k}" aria-label="Remove the shortcut to ${esc(wayName(k))}">${ic('x', 15)}</button>`)).join('')}</div>${small('links', 'arrow-up-right', 'Choose')}`) : ''}
+      ${cat && !sys ? fixed('folder', 'Inside', `${o.parent && plainOf(o.parent) ? `<div class="chips">${chipOf(plainOf(o.parent))}</div>` : ''}${small('parent', 'folder', o.parent ? 'Change' : 'Put it in a category')}`) + fixed('tag', 'Its tags', `<div class="chips">${tags.map(t => chipOf(t, `<button type="button" data-uncatag="${t.id}" aria-label="Take ${esc(nameOf(t))} out">${ic('x', 15)}</button>`)).join('')}</div>${small('cattags', 'tag', 'Choose tags')}`) + fixed('boxes', 'Categories in it', `<div class="chips">${World.kidsOf(o.id).map(k => chipOf(k)).join('')}</div>${small('newsub', 'plus', 'New')}`) + fixed('arrow-up-right', 'Shortcuts', `<div class="chips">${World.linksOf(o.id).map(k => chipOf(plainOf(k), `<button type="button" class="only" data-only="${k}" aria-pressed="${World.onlyOf(o.id).includes(k)}" aria-label="${esc(wayName(k))}: only pictures that are also in ${esc(o.name)}" title="Only pictures that are also in ${esc(o.name)}">${ic('list-filter', 15)}</button><button type="button" data-unlink="${k}" aria-label="Remove the shortcut to ${esc(wayName(k))}">${ic('x', 15)}</button>`)).join('')}</div>${small('links', 'arrow-up-right', 'Choose')}`) : ''}
       ${cat ? fixed('image', 'Cover', `${o.cover === 'none' ? '<span class="stat">Only its colour</span>' : ''}${small('cover', 'image', 'Choose')}${cover ? small('colourit', 'palette', 'Colour') : ''}`) : ''}
       ${defs}
       ${kind && !sys ? `<div>${small('newprop', 'plus', 'Add a property')}</div>` : ''}
@@ -894,8 +903,8 @@ function drawDeck() {
     const list = named ? [t('namereset', 'refresh-cw', 'Reset', null, 'Put the name back'), t('delsel', 'trash-2', 'Hide', null, 'Hide the name')]
       : lock ? [fixedSpot ? null : t('lock', 'lock', 'Unlock'), pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), pics && t('tagsel', 'tag', 'Add tag', null, 'Add a tag')].filter(Boolean)
       : [t('several', 'list-checks', 'Several', MapView.several, 'Pick several things'), ...(!n ? [] : [
-        doors && o && t('goinsel', 'log-in', 'Enter'), lands && t('colour', 'palette', 'Colour'), lands && o && !o.toTag && t('shapesel', 'blend', 'Shape', null, 'Edit the shape'), doors && o && !o.toTag && t('coversel', 'image', 'Cover', null, 'Choose its cover'), tags && t('catsel', 'folder', 'Category', null, 'Choose the category'), tags && t('tocatsel', 'door-open', 'To folder', null, 'Turn into a category'), tags && World.mode === 'tags' && t('ungroup', 'layout-grid', 'Take apart', null, 'Let its pictures stand alone'), (tags || doors) && !ids.includes(NONE) && t('iconsel', 'smile-plus', 'Icon', null, 'Choose an icon or an emoji'), lands && o && !o.toTag && !(o.nn && o.name) && t('nameit', 'type', 'Name', null, 'Pick up its name'),
-        pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), pics && t('edge', 'frame', 'Edge', null, 'White edge and shadow'), pics && t('tagsel', 'tag', 'Add tag', null, 'Add a tag'), solo && t('regroup', 'corner-down-right', 'Put back', null, 'Back on the shape of its tag'), !ids.some(id => get(id)?.toTag) && t('fliph', 'flip-vertical-2', 'Mirror', null, 'Mirror left to right'), !ids.some(id => get(id)?.toTag) && t('flipv', 'flip-horizontal-2', 'Flip', null, 'Flip upside down'), pics && t('dup', 'copy-plus', 'Copy', null, 'Duplicate'),
+        doors && o && t('goinsel', 'log-in', 'Enter'), lands && t('colour', 'palette', 'Colour'), lands && o && !o.toTag && t('shapesel', 'blend', 'Shape', null, 'Edit the shape'), doors && o && !o.toTag && t('coversel', 'image', 'Cover', null, 'Choose its cover'), tags && t('catsel', 'folder', 'Category', null, 'Choose the category'), tags && t('tocatsel', 'door-open', 'To folder', null, 'Turn into a category'), tags && World.mode === 'tags' && !World.lens && t('ungroup', 'layout-grid', 'Take apart', null, 'Let its pictures stand alone'), (tags || doors) && !ids.includes(NONE) && t('iconsel', 'smile-plus', 'Icon', null, 'Choose an icon or an emoji'), lands && o && !o.toTag && !(o.nn && o.name) && t('nameit', 'type', 'Name', null, 'Pick up its name'),
+        pics && t('shapes', 'shapes', 'Shape', null, 'Change the shape'), pics && t('edge', 'frame', 'Edge', null, 'White edge and shadow'), pics && t('tagsel', 'tag', 'Add tag', null, 'Add a tag'), solo && t('regroup', 'corner-down-right', 'Put back', null, 'Back on the shape of its tag'), World.id !== ROOT && all(x => x.link) && t('onlysel', 'list-filter', 'Filter', ids.every(id => get(id).only), `Only pictures that are also in ${esc(World.nameOf(World.id))}`), !ids.some(id => get(id)?.toTag) && t('fliph', 'flip-vertical-2', 'Mirror', null, 'Mirror left to right'), !ids.some(id => get(id)?.toTag) && t('flipv', 'flip-horizontal-2', 'Flip', null, 'Flip upside down'), pics && t('dup', 'copy-plus', 'Copy', null, 'Duplicate'),
         t('front', 'bring-to-front', 'Front', null, 'Bring to front'), t('behind', 'send-to-back', 'Back', null, 'Send to back'), t('turnlock', 'rotate-cw', 'Turning', !MapView.turnLock, MapView.turnLock ? 'Turning is off' : 'Turning is on'), t('lock', 'lock-open', 'Lock', null, 'Lock in place'), ids.some(id => get(id)?.link) ? t('delsel', 'trash-2', 'Remove', null, 'Remove the shortcut') : t('delsel', 'trash-2', 'Delete')])].filter(Boolean);
     const inner = pics && (shapesOpen || edgeOpen), tools = edgeOpen && pics ? edgeRow(ids.map(get)) : shapesOpen && pics ? `<div class="shapes">${shapeButtons(o ? o.shape || 'round' : '')}</div>` : `<div class="toolrow" style="--n:${list.length > 6 ? Math.ceil(list.length / 2) : Math.max(4, list.length)}">${list.join('')}</div>`;
     bar.innerHTML = `<div class="r1">${first}<span class="gap"></span>${named ? '<span class="ttl">Name</span>' : o ? `<button type="button" class="btn sm" data-go="${o.ref || o.id}">Open</button>` : n ? `<span class="ttl">${n} picked</span>` : ''}<button type="button" class="btn sm pri" data-do="${inner ? 'inner' : 'done'}">${inner ? 'Back' : 'Done'}</button></div>${tools}${also.length ? `<div class="also"><span>Same picture on</span>${also.map(q => `<button type="button" class="tagb" data-spot="${q.id}">${esc(get(q.parent).name)}</button>`).join('')}</div>` : ''}`;
@@ -920,8 +929,8 @@ $('#selbar').addEventListener('input', e => { if (e.target.id === 'reach') MapVi
 // go to the canvas where this thing can be seen, then do something with it
 const homeWorld = id => { if (isTag(id)) return World.tagObj(id)?.cat || NONE; if (isCat(id)) return id === NONE ? ROOT : plainOf(id)?.parent || ROOT; if (isVal(id)) return World.id; const o = plainOf(id); return (o && World.catsOf(o)[0]?.id) || NONE; };
 const shownAs = id => { const o = plainOf(id); if (o?.t === 'photo') return World.of(id); const v = World.objs().get(id); return v && !v.toTag ? [v] : []; };
-function onCanvas(id, fn, keep) {
-  const stay = shownAs(id).length && (view === 'map' || World.id !== ROOT), world = stay ? World.id : homeWorld(id); enter(world, keep && wide() ? id : null, stay ? World.all : plainOf(id).t === 'photo' && World.hasKids(world) && !(plainOf(id).tags || []).some(t => World.tag(tagKey(t))?.cat === world) && !World.direct(world).some(p => p.id === id));
+function onCanvas(id, fn, keep, by) { // by: look through the filter of this category
+  const stay = !by && shownAs(id).length && (view === 'map' || World.id !== ROOT), world = stay ? World.id : homeWorld(id); enter(world, keep && wide() ? id : null, stay ? World.all : plainOf(id).t === 'photo' && World.hasKids(world) && !(plainOf(id).tags || []).some(t => World.tag(tagKey(t))?.cat === world) && !World.direct(world).some(p => p.id === id), stay ? World.lens : by || null);
   setTimeout(() => { let l = shownAs(id); if (!l.length) { toast(`${nameOf(plainOf(id))} is not on this canvas the way it is arranged now`); return; } fn(l); }, 90);
 }
 function editShape(id) { onCanvas(id, ([o]) => { if (o.lock) return toast('This shape is locked. Unlock it first'); painting = false; MapView.editShape(o.id); }, true); }
@@ -1144,7 +1153,7 @@ function search() {
 }
 q.addEventListener('input', search); q.addEventListener('focus', search);
 q.addEventListener('keydown', e => { if (e.key === 'Enter') $('.hit', hits)?.click(); if (e.key === 'Escape') { q.value = ''; hits.hidden = true; } });
-const locate = (id, page) => onCanvas(id, l => MapView.show(l, isTag(id) || isCat(id) ? .7 : l.length > 1 ? .6 : .42), page);
+const locate = (id, page, by) => onCanvas(id, l => MapView.show(l, isTag(id) || isCat(id) ? .7 : l.length > 1 ? .6 : .42), page, by);
 
 // ---- sync and data ------------------------------------------------------------
 let installer = null;
@@ -1244,7 +1253,8 @@ const DO = {
   undo: async () => { if (frozen()) return; MapView.flush(); $('#toast').hidden = true; if (await undoLast()) toast('Undone'); if (painting && !paintGone()) { readColour(); buildPaint(); } },
   reload: () => location.reload(), fit: () => MapView.showAll(), zin: () => MapView.zoom(1.7), zout: () => MapView.zoom(1 / 1.7),
   close: () => { pin(false); go(view, null, folder); }, panel: togglePanel, overview: showList,
-  about: () => openId === World.id ? DO.close() : go('map', World.id), arrange: arrangeWindow, tidy, allpics: () => enter(World.id, null, true), goin: () => enter(openId), goinsel: () => { const o = get(MapView.sels[0]); MapView.setMode('explore'); throughPortal(o); },
+  about: () => openId === World.id ? DO.close() : go('map', World.id), arrange: arrangeWindow, tidy, allpics: () => enter(World.id, null, true, World.lens), lensoff: () => enter(World.id, null, World.all, null),
+  onlysel: () => { const ids = MapView.sels.filter(id => get(id)?.link); setOnly(World.id, ids, !ids.every(id => get(id).only)); }, goin: () => enter(openId), goinsel: () => { const o = get(MapView.sels[0]); MapView.setMode('explore'); throughPortal(o); },
   register: () => { const o = plainOf(openId); return registerGround(o, [o.id]); }, regupdate: () => { const o = plainOf(openId); return changeGround(get(o.gid), lookOf(o)); },
   regpaint: () => { const l = Array.isArray(painting) ? painting : [], p = plainOf(l[0]); return registerGround({ color: rgbToHex(rgb), op: opac, edge: p ? hasEdge(p) : false }, l); }, delete: deleteOpen, light: lightbox,
   locate: () => locate(openId, true),
@@ -1322,6 +1332,7 @@ document.addEventListener('click', e => {
   if (d.shape) return patch(openId, { shape: d.shape });
   if (d.untag) return void save([keepCat(o, o.tags.filter((_, i) => i !== +d.untag))]);
   if (d.uncat) return patch(o.id, { cats: o.cats.filter(c => c !== d.uncat) });
+  if (d.only) return void setOnly(o.id, [d.only], !World.onlyOf(o.id).includes(d.only));
   if (d.unlink) return void dropLinks(o.id, [d.unlink]);
   if (d.uncatag) return void save([{ ...World.tagObj(d.uncatag), cat: null, made: true }]);
   if (d.star) return saveProps([o.id], d.star, (o.props || {})[d.star] === +d.n ? '' : +d.n);
@@ -1346,7 +1357,7 @@ addEventListener('keydown', e => {
   else if ((e.key === 'Delete' || e.key === 'Backspace') && MapView.sels.length) DO.delsel();
   else if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey && view === 'map') togglePanel();
   else if (e.key === ' ' && Film.id && view === 'map' && !e.target.closest?.('button,a')) { e.preventDefault(); Film.toggle(Film.id); }
-  else if (e.key === 'Escape') { if (Film.id && MapView.mode === 'explore') Film.stop(); else if (MapView.mode !== 'explore') { MapView.setMode('explore'); drawDeck(); } else if (openId) DO.close(); else if (view === 'map' && MapView.looking && flyBack()) return; else if (view === 'map' && World.id !== ROOT) World.all ? enter(World.id) : enter(homeWorld(World.id)); } // one level up
+  else if (e.key === 'Escape') { if (Film.id && MapView.mode === 'explore') Film.stop(); else if (MapView.mode !== 'explore') { MapView.setMode('explore'); drawDeck(); } else if (openId) DO.close(); else if (view === 'map' && MapView.looking && flyBack()) return; else if (view === 'map' && World.id !== ROOT) World.all ? enter(World.id) : enter(World.lens || homeWorld(World.id)); } // one level up
 });
 
 // ---- first visit ----------------------------------------------------------------------

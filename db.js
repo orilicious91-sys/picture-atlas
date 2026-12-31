@@ -128,7 +128,7 @@ function scaleOf(rows, p) {
 
 // ---- windows for choosing ------------------------------------------------------------
 // A list you tap in. Gives back { ids, made } (made = names typed that did not exist), or null.
-async function pickFrom(title, items, chosen = [], { one, create, hint, none, ok = 'Save' } = {}) {
+async function pickFrom(title, items, chosen = [], { one, create, hint, none, more = '', ok = 'Save' } = {}) {
   let on = [...chosen], made = [], typed = '', closed = openFor(items, on);
   const draw = d => {
     const q = fold(typed.trim()), l = items.filter(i => !i.off && fold(i.name).includes(q)), exact = items.some(i => fold(i.name) === q);
@@ -136,7 +136,7 @@ async function pickFrom(title, items, chosen = [], { one, create, hint, none, ok
       + (none && !q ? `<button type="button" class="opl" data-none aria-pressed="${!on.length && !made.length}"><span>${esc(none)}</span></button>` : '')
       + (l.length ? listRows(items, on, q, closed) : q && create ? '' : `<p class="hint">${q ? 'Nothing matches.' : 'Nothing here yet.'}</p>`); $('.foldall', d)?.remove(); if (!q) $('.findrow', d).insertAdjacentHTML('beforeend', foldAllBtn(items)); hydrate(d);
   };
-  const f = await ask(title, `${hint ? `<p class="hint">${hint}</p>` : ''}<div class="findrow"><input type="search" class="pfq" placeholder="${create ? 'Find or create' : 'Find'}" aria-label="${create ? 'Find or create' : 'Find'}" autocomplete="off"></div><div class="tpl list"></div>`, ok, { onopen(d) {
+  const f = await ask(title, `${hint ? `<p class="hint">${hint}</p>` : ''}<div class="findrow"><input type="search" class="pfq" placeholder="${create ? 'Find or create' : 'Find'}" aria-label="${create ? 'Find or create' : 'Find'}" autocomplete="off"></div><div class="tpl list"></div>${more}`, ok, { onopen(d) {
     const q = $('.pfq', d), make = () => { const n = typed.trim(); if (!n) return; if (one) { on = []; made = [n]; } else made.push(n); typed = q.value = ''; draw(d); };
     draw(d); q.oninput = () => { typed = q.value; draw(d); };
     q.onkeydown = e => { if (e.key !== 'Enter' || !typed.trim()) return; e.preventDefault(); e.stopPropagation(); const hit = items.find(i => fold(i.name) === fold(typed.trim())); if (hit) { on = one ? [hit.id] : [...new Set([...on, hit.id])]; typed = q.value = ''; draw(d); } else if (create) make(); };
@@ -144,7 +144,7 @@ async function pickFrom(title, items, chosen = [], { one, create, hint, none, ok
     $('.findrow', d).onclick = e => { const b = e.target.closest('[data-foldall]'); if (b) { foldAll(b.dataset.foldall); closed = new Set(shut); draw(d); } };
     if (matchMedia('(pointer: coarse)').matches) q.blur();
   } });
-  return f ? { ids: on, made: typed.trim() && create && !items.some(i => fold(i.name) === fold(typed.trim())) ? [...made, typed.trim()] : made } : null;
+  return f ? { form: f, ids: on, made: typed.trim() && create && !items.some(i => fold(i.name) === fold(typed.trim())) ? [...made, typed.trim()] : made } : null;
 }
 const saveProps = (ids, pid, v) => save(ids.map(plainOf).filter(Boolean).map(o => { const props = { ...(o.props || {}) }; if (isEmpty(v)) delete props[pid]; else props[pid] = v; return { ...o, props }; }));
 const nextHue = p => HUES[1 + Object.keys(p.oc || {}).length % (HUES.length - 1)];

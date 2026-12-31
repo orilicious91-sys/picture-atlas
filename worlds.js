@@ -11,6 +11,10 @@
 // pictures of everything inside are one step further, on the same canvas seen as "All pictures" (World.all).
 // A category without subcategories shows its tags right away.
 //     links : shortcuts, the IDs of categories and tags elsewhere that have a portal here too
+//     only  : which of those shortcuts are filtered: they show only the pictures that also
+//             belong to this category. Seen through one, the other category is the same
+//             category, with fewer pictures and an arrangement of its own, kept in
+//     lens : { 'C-FROM0': { at, mode, … } }, so moving things there leaves the real canvas alone
 //     mode : how the pictures are arranged. 'tags', 'free' (each alone),
 //            'by:F-…' (grouped by a property) or 'axes' (spread over two)
 //     at   : where YOU put things on this canvas, { 'T-SEA00': {x,y,k,r}, 'P-7K3QX': {x,y,w,…} }
@@ -40,7 +44,7 @@ const World = (() => {
   const FIRST = ['#f4a261', '#2a9d8f', '#e76f51', '#8ab17d', '#e9c46a', '#5b8fb9', '#c77dba', '#7d83c9', '#d98c5f', '#4fb0ae', '#b5c267', '#e08e9b'];
   const hash = id => [...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7), first = id => FIRST[hash(id) % FIRST.length];
   const wide = o => Math.sqrt(o.w * o.h), rnd = n => Math.round(n * 1e3) / 1e3, tidyTurn = r => Math.atan2(Math.sin(r), Math.cos(r));
-  let here = setting.get('world', ROOT), whole = false, known = null, memo = null;
+  let here = setting.get('world', ROOT), whole = false, lens = null, known = null, memo = null;
 
   // ---- what exists, whichever canvas you are on ------------------------------
   function data() {
@@ -78,9 +82,12 @@ const World = (() => {
   // shortcuts to categories and tags elsewhere; one that is directly in this category is on its canvas already
   const tagById = id => { for (const t of data().tags.values()) if (t.id === id) return t; return null; };
   const linksOf = id => (record(id).links || []).filter(x => { if (isTag(x)) { const t = tagById(x); return t && t.cat !== id; } const c = data().cats.get(x); return c && x !== id && c.parent !== (id === ROOT ? null : id); });
-  function tagDoor(t) { // the shortcut to a tag: its own outline, at the size of a portal
-    const o = { props: {}, note: '', ...(t.st || {}), ...(t.st?.fit === false && t.st.pts ? {} : { ...fitted(t.id, t.pics.length), cor: false, form: null }) }, k = 176 / Math.max(o.w, o.h); delete o.cat;
-    return Object.assign(o, { id: t.id, t: 'place', name: t.name, word: t.word, icon: t.icon, color: t.color, w: o.w * k, h: o.h * k, portal: true, link: true, toTag: true, tags: [], parent: null, free: true, nx: null, ny: null, nn: false, nameAt: [0, .16], cover: t.pics[t.pics.length - 1]?.id || null, count: t.pics.length });
+  const onlyOf = id => { const l = new Set(linksOf(id)); return id === ROOT ? [] : (record(id).only || []).filter(x => l.has(x)); }; // the filtered ones
+  const shared = (l, id) => { const s = data(), k = 'set' + id; if (!s.inside.has(k)) s.inside.set(k, new Set(picsIn(id).map(p => p.id))); const has = s.inside.get(k); return l.filter(p => has.has(p.id)); }; // the pictures of a list that also belong to this category
+  const seenIn = id => lens ? shared(picsIn(id), lens) : picsIn(id); // what a category holds, the way you look at it now
+  function tagDoor(t, pics) { // the shortcut to a tag: its own outline, at the size of a portal
+    const o = { props: {}, note: '', ...(t.st || {}), ...(t.st?.fit === false && t.st.pts ? {} : { ...fitted(t.id, pics.length), cor: false, form: null }) }, k = 176 / Math.max(o.w, o.h); delete o.cat;
+    return Object.assign(o, { id: t.id, t: 'place', name: t.name, word: t.word, icon: t.icon, color: t.color, w: o.w * k, h: o.h * k, portal: true, link: true, toTag: true, tags: [], parent: null, free: true, nx: null, ny: null, nn: false, nameAt: [0, .16], cover: pics[pics.length - 1]?.id || null, count: pics.length });
   }
   // the pictures that are in a category itself: put there directly, and in none of the categories inside it
   function direct(id) { const lower = new Set(kidsOf(id).flatMap(k => picsIn(k.id).map(p => p.id))); return data().pics.filter(p => (p.cats || []).includes(id) && !lower.has(p.id)); }
@@ -137,14 +144,14 @@ const World = (() => {
   // another one, and when there is no spot left the shape grows until there is.
   const laid = new Map();
   function layOut(o, pics) {
-    const b0 = wide(o), u = o.unit, spots = pics.map(p => p.spots?.[o.id] || null), key = [b0.toFixed(3), u.toFixed(3), ...pics.map((p, i) => p.id + (spots[i] ? JSON.stringify(spots[i]) : p.ar))].join(), kept = laid.get(o.id); if (kept && kept.key === key && kept.pts === o.pts) { kept.out.forEach((v, i) => v.p = pics[i]); return kept; } // same places, but the pictures as they are now
+    const b0 = wide(o), u = o.unit, spots = pics.map(p => p.spots?.[o.sid || o.id] || null), key = [b0.toFixed(3), u.toFixed(3), ...pics.map((p, i) => p.id + (spots[i] ? JSON.stringify(spots[i]) : p.ar))].join(), kept = laid.get(o.sid || o.id); if (kept && kept.key === key && kept.pts === o.pts) { kept.out.forEach((v, i) => v.p = pics[i]); return kept; } // same places, but the pictures as they are now
     const poly = outline(o), here = spots.map((sp, i) => { if (!sp || !inPolygon(poly, sp.u, sp.v)) return null; const f = (sp.b || b0) / b0, w = sp.s * b0 * f; return { x: sp.u * o.w * f, y: sp.v * o.h * f, w, h: w / (sp.q || pics[i].ar || 1), r: sp.r || 0 }; });
     const put = here.filter(Boolean), need = pics.length - put.length, inside = g => put.every(v => inPolygon(poly, v.x / (o.w * g), v.y / (o.h * g))); let g = 1, list = [], free = [];
     for (let i = 0; ; i++, g *= 1.05) { const big = { pts: o.pts, w: o.w * g, h: o.h * g }; list = need ? slots(big, u) : []; free = list.filter(([x, y]) => !put.some(v => touches(v, x, y, u, u))); if ((free.length >= need && inside(g)) || i > 70) break; }
     const ok = new Set(free), used = new Set(), out = pics.map((p, i) => here[i] && { p, ...here[i], own: true }), at = q => { const ar = p0.ar || 1, w = ar >= 1 ? u : u * ar; return { p: p0, x: q[0], y: q[1], w, h: w / ar, r: 0 }; }; let p0;
     pics.forEach((p, i) => { if (!out[i] && ok.has(list[i])) { used.add(list[i]); p0 = p; out[i] = at(list[i]); } }); // everyone's usual spot first, so nothing moves without a reason
     const rest = free.filter(q => !used.has(q)); pics.forEach((p, i) => { if (!out[i]) { p0 = p; out[i] = at(rest.shift() || [0, 0]); } });
-    const res = { key, pts: o.pts, g, out }; laid.set(o.id, res); return res;
+    const res = { key, pts: o.pts, g, out }; laid.set(o.sid || o.id, res); return res;
   }
   // the free spot nearest to where a picture was let go on a shape; null if there is none
   function spotNear(v, land, others) {
@@ -156,8 +163,9 @@ const World = (() => {
   }
 
   // ---- building the canvas you are on -------------------------------------------
+  const sid = id => lens ? id + '~' + lens : id; // through a filtered shortcut, pictures have a spot of their own on each shape
   function group(rec, id, pics, more) { // a shape that carries pictures: a tag, or one value of a property
-    const fit = !rec || rec.fit !== false || !rec.pts, o = { tags: [], props: {}, note: '', ...(rec || {}), id, t: 'place', group: true, parent: null, free: true, fit, ...more };
+    const fit = !rec || rec.fit !== false || !rec.pts, o = { tags: [], props: {}, note: '', ...(rec || {}), id, sid: sid(id), t: 'place', group: true, parent: null, free: true, fit, ...more };
     if (fit) Object.assign(o, fitted(id, pics.length), { cor: false, form: null }); if (!isHex(o.color)) o.color = first(id);
     if (o.nx == null && hasSign(o)) o.nameAt = SIGN; o.unit = fit ? UNIT : (rec.pu || .2) * wide(o);
     if (pics.length) { o.lay = layOut(o, pics); o.w *= o.lay.g; o.h *= o.lay.g; } return o;
@@ -165,30 +173,35 @@ const World = (() => {
   // Where things stand. A category with subcategories has two canvases, so it keeps
   // two lists: `front` for its portals and its own tags, `at` for All pictures.
   const nestedHere = () => here !== ROOT && !SYSTEM.has(here) && kidsOf(here).length > 0, field = () => nestedHere() && !whole ? 'front' : 'at';
+  const view = () => lens + (whole ? '~' : ''); // the name its own arrangement is kept under
+  const canvas = (W = record()) => lens ? { mode: W.mode, ax: W.ax, ay: W.ay, step: W.step, loose: W.loose, ...(W.lens?.[view()] || {}) } : W; // how this canvas is arranged
+  const withCanvas = (change, W = record()) => lens ? { ...W, lens: { ...(W.lens || {}), [view()]: { ...(W.lens?.[view()] || {}), ...change } } } : { ...W, ...change };
+  const withPlaces = (at, W) => withCanvas(lens ? { at } : { [field()]: at }, W), placesOf = W => lens ? W.lens?.[view()]?.at : W[field()];
   function places() {
+    if (lens) return placesOf(record()) || {};
     const W = record(), at = W.at || {}; if (field() === 'at') return at;
     const old = Object.entries(at); return { ...Object.fromEntries(old.filter(([id]) => isCat(id))), ...(W.front || Object.fromEntries(old.filter(([id]) => isTag(id)).map(([id, a]) => [id, { ...a, a: 1 }]))) };
   }
   function build() {
-    if (memo && memo.rev === S.rev && memo.world === here && memo.whole === whole) return memo;
-    const d = data(); if (!SYSTEM.has(here) && !d.cats.has(here)) { here = ROOT; whole = false; }
-    const W = record(), at = places(), nested = nestedHere(), mode = here === ROOT ? 'home' : nested && !whole ? 'cats' : W.mode || 'tags', lands = [], moved = [], objs = new Map(), of = new Map();
+    if (memo && memo.rev === S.rev && memo.world === here && memo.whole === whole && memo.lens === lens) return memo;
+    const d = data(); if (!SYSTEM.has(here) && !d.cats.has(here)) { here = ROOT; whole = false; lens = null; } if (lens && !d.cats.has(lens)) lens = null;
+    const keep = l => lens ? shared(l, lens) : l, W = canvas(), at = places(), nested = nestedHere(), mode = here === ROOT ? 'home' : nested && !whole ? 'cats' : W.mode || 'tags', lands = [], moved = [], objs = new Map(), of = new Map();
     const seen = (v) => { objs.set(v.id, v); of.has(v.ref) ? of.get(v.ref).push(v) : of.set(v.ref, [v]); };
 
     // the portals to the categories inside this one
     const loose = here === ROOT ? picsIn(NONE).length || looseTags() : 0;
-    const kids = mode === 'home' || mode === 'cats' ? kidsOf(here) : [], ways = mode === 'axes' || whole ? [] : linksOf(here), links = ways.filter(isCat).map(id => d.cats.get(id)), linked = new Set(links);
+    const kids = mode === 'home' || mode === 'cats' ? kidsOf(here).filter(k => !lens || seenIn(k.id).length) : [], only = new Set(onlyOf(here)), ways = mode === 'axes' || whole || lens ? [] : linksOf(here), links = ways.filter(isCat).map(id => d.cats.get(id)), linked = new Set(links);
     for (const c of [...kids, ...(loose ? [record(NONE)] : []), ...links]) {
-      const pics = picsIn(c.id), cover = c.cover === 'none' ? null : ['photo', 'asset'].includes(get(c.cover)?.t) ? c.cover : pics[pics.length - 1]?.id || null;
-      const o = { props: {}, note: '', ...doorway(), ...c, name: c.name || nameOfWorld(c.id), ...(c.pts ? {} : doorway()), t: 'place', portal: true, link: linked.has(c), tags: [], parent: null, free: true, cover, count: pics.length, color: isHex(c.color) ? c.color : c.id === NONE ? '#93a4b1' : first(c.id) };
+      const cut = linked.has(c) && only.has(c.id), pics = cut ? shared(picsIn(c.id), here) : seenIn(c.id), cover = c.cover === 'none' ? null : ['photo', 'asset'].includes(get(c.cover)?.t) ? c.cover : pics[pics.length - 1]?.id || null;
+      const o = { props: {}, note: '', ...doorway(), ...c, name: c.name || nameOfWorld(c.id), ...(c.pts ? {} : doorway()), t: 'place', portal: true, link: linked.has(c), only: cut, tags: [], parent: null, free: true, cover, count: pics.length, color: isHex(c.color) ? c.color : c.id === NONE ? '#93a4b1' : first(c.id) };
       if (o.nx == null) o.nameAt = [0, .3]; lands.push({ o, pics: [], n: linked.has(c) ? 9e5 : 1e6 });
     }
-    for (const id of ways) if (isTag(id)) lands.push({ o: tagDoor(tagById(id)), pics: [], n: 8e5 });
+    for (const id of ways) if (isTag(id)) { const t = tagById(id), cut = only.has(id); lands.push({ o: { ...tagDoor(t, cut ? shared(t.pics, here) : t.pics), only: cut }, pics: [], n: 8e5 }); }
     // the shapes that carry pictures
-    const front = mode === 'cats', tagList = front ? tagsIn(here).filter(t => t.cat === here) : mode === 'tags' ? tagsIn(here) : [], all = mode === 'home' ? [] : front ? [...new Set([...tagList.flatMap(t => t.pics), ...direct(here)])] : picsIn(here), solo = p => at[p.id]?.solo, shown = new Set();
+    const front = mode === 'cats', tagList = front ? tagsIn(here).filter(t => t.cat === here) : mode === 'tags' ? tagsIn(here) : [], all = mode === 'home' ? [] : keep(front ? [...new Set([...tagList.flatMap(t => t.pics), ...direct(here)])] : picsIn(here)), solo = p => at[p.id]?.solo, shown = new Set();
     let axes = null;
     for (const t of tagList) {
-      if (!front && (W.loose || []).includes(t.id)) continue; const pics = t.pics.filter(p => !solo(p)); if (!pics.length && !t.st?.made && !t.pics.length) continue; pics.forEach(p => shown.add(p.id));
+      if (!front && (W.loose || []).includes(t.id)) continue; const mine = keep(t.pics), pics = mine.filter(p => !solo(p)); if (!pics.length && (lens || (!t.st?.made && !t.pics.length))) continue; pics.forEach(p => shown.add(p.id));
       lands.push({ o: group(t.st, t.id, pics, { tag: t.tag, name: t.name, word: t.word, color: t.color, count: pics.length }), pics, n: pics.length });
     }
     if (mode.startsWith('by:')) {
@@ -206,9 +219,11 @@ const World = (() => {
     const line = lands.filter(l => l.o.val && l.o.auto).map(l => l.o).sort((a, b) => a.val.order - b.val.order || (a.name < b.name ? -1 : 1)), perRow = Math.max(3, Math.ceil(Math.sqrt(line.length * 1.6)));
     let rowTop = Math.max(0, ...lands.filter(l => !l.o.auto || l.o.portal).map(l => (l.o.y || 0) + l.o.h / 2 + 60));
     for (let i = 0; i < line.length; i += perRow) { const r = line.slice(i, i + perRow), tall = Math.max(...r.map(o => o.h)); let x = -(r.reduce((a, o) => a + o.w, 0) + 36 * (r.length - 1)) / 2; for (const o of r) { o.x = x + o.w / 2; o.y = rowTop + tall / 2; x += o.w + 36; o.auto = 'row'; } rowTop += tall + 40; }
+    const stand = all.filter(p => at[p.id]?.x != null && !shown.has(p.id)).map(p => at[p.id].x + (at[p.id].w || ALONE) / 2), beside = stand.length ? Math.max(...stand) + 130 : null; // a new shortcut stands beside the pictures, not on them
     for (const { o } of lands) {
       if (o.auto && o.auto !== 'row' && (o.x == null || !free(o, o.x, o.y, -4))) {
-        if (o.portal) for (let i = 0; ; i++) { const x = (i % cols - (cols - 1) / 2) * 186, y = Math.floor(i / cols) * 226; if (free(o, x, y, 10)) { o.x = x; o.y = y; break; } }
+        if (o.link && beside != null) for (let i = 0; ; i++) { const x = beside + Math.floor(i / 3) * 186, y = (i % 3 - 1) * 226; if (free(o, x, y, 10)) { o.x = x; o.y = y; break; } }
+        else if (o.portal) for (let i = 0; ; i++) { const x = (i % cols - (cols - 1) / 2) * 186, y = Math.floor(i / cols) * 226; if (free(o, x, y, 10)) { o.x = x; o.y = y; break; } }
         else {
           const low = Math.max(0, ...spot.filter(q => q.portal).map(q => q.y + q.h / 2)), cx = o.x ?? 0, cy = o.y ?? (low ? low + 50 + half(o) : 0), step = Math.max(16, half(o) * .3);
           for (let k = 0; ; k++) { const r = step * Math.sqrt(k), a = k * 2.39996, x = Math.round(cx + r * Math.cos(a) * 1.15), y = Math.round(cy + r * Math.sin(a) * .9); if ((!low || y - half(o) > low + 20 || k > 3000) && free(o, x, y, 40)) { o.x = x; o.y = y; break; } }
@@ -222,7 +237,7 @@ const World = (() => {
       spot.push(o); objs.set(o.id, o);
     }
     for (const { o } of lands) for (const v of o.lay?.out || []) {
-      const [x, y] = toWorld(o, v.x * o.sk, v.y * o.sk), sp = v.own ? v.p.spots[o.id] : null;
+      const [x, y] = toWorld(o, v.x * o.sk, v.y * o.sk), sp = v.own ? v.p.spots[o.sid] : null;
       seen({ ...v.p, id: v.p.id + '@' + o.id, ref: v.p.id, parent: o.id, x, y, w: v.w * o.sk, h: v.h * o.sk, r: v.r + (o.r || 0), z: sp?.z || 0, lock: !!sp?.l, back: false });
     }
     // the pictures standing alone
@@ -235,7 +250,7 @@ const World = (() => {
       const low = spot.length ? Math.max(...spot.map(q => q.y + half(q))) + cell : 0, n = clamp(Math.ceil(Math.sqrt(alone.length * 1.25)), 4, 60), mid = spot.length ? spot.reduce((a, q) => a + q.x, 0) / spot.length : 0;
       let i = 0; for (const p of wait) for (; ; i++) { const x = Math.round((mid / cell + i % n - (n - 1) / 2) ) * cell, y = Math.ceil(low / cell + Math.floor(i / n)) * cell; if (taken.has(key(x, y))) continue; taken.add(key(x, y)); put(p, { x, y }); moved.push([p.id, { x: rnd(x), y: rnd(y) }]); i++; break; }
     }
-    return memo = { rev: S.rev, world: here, whole, mode, objs, of, lands: lands.map(l => l.o), moved, axes };
+    return memo = { rev: S.rev, world: here, whole, lens, mode, objs, of, lands: lands.map(l => l.o), moved, axes };
   }
   // every picture at the point its two properties give
   function spread(pics, W, seen) {
@@ -251,9 +266,9 @@ const World = (() => {
 
   // ---- saving: turns what the canvas wants to keep back into the real objects ----------------
   const LOOK = ['shape', 'edge', 'fit', 'fx', 'fy', 'name', 'tags', 'cats', 'note', 'props', 'date'];
-  const SKIP = new Set(['id', 't', 'parent', 'x', 'y', 'w', 'h', 'r', 'z', 'lock', 'pts', 'cor', 'form', 'unit', 'sk', 'lay', 'seek', 'free', 'nameAt', 'up', 'tags', 'fit', 'auto', 'ref', 'group', 'portal', 'link', 'toTag', 'count', 'val', 'by', 'cover', 'word']);
+  const SKIP = new Set(['id', 't', 'parent', 'x', 'y', 'w', 'h', 'r', 'z', 'lock', 'pts', 'cor', 'form', 'unit', 'sk', 'lay', 'seek', 'free', 'nameAt', 'up', 'tags', 'fit', 'auto', 'ref', 'group', 'portal', 'link', 'only', 'sid', 'toTag', 'count', 'val', 'by', 'cover', 'word']);
   function real(list) {
-    const B = build(), out = new Map(), W0 = record(), F = field(), at = { ...places() }; let seat = false;
+    const B = build(), out = new Map(), W0 = record(), at = { ...places() }; let seat = false;
     const raw = id => out.get(id) || (isTag(id) ? tagObj(id) : isVal(id) ? (o => o && !o.del ? o : { id, t: 'valland', fit: true, added: Date.now() })(S.objs.get(id)) : isCat(id) ? record(id) : S.objs.get(id));
     const news = new Map(list.filter(o => o.t === 'place').map(o => [o.id, o])), turn = o => rnd(tidyTurn(o.r || 0));
     for (const o of news.values()) {
@@ -266,27 +281,27 @@ const World = (() => {
       if (was.x !== o.x || was.y !== o.y || k !== was.sk || (o.r || 0) !== (was.r || 0) || (o.z || 0) !== (was.z || 0) || !!o.lock !== !!was.lock) { at[o.id] = { x: rnd(o.x), y: rnd(o.y), k: rnd(k), ...(turn(o) ? { r: turn(o) } : {}), ...(o.z ? { z: o.z } : {}), ...(o.lock ? { l: 1 } : {}), ...(o.group ? { m: rnd(Math.max(o.w, o.h) / k) } : {}) }; seat = true; }
     }
     for (const o of list) {
-      if (!o.ref) { if (o.t !== 'place') out.set(o.id, o.id === here && o[F] === W0[F] ? { ...o, [F]: at } : o); continue; }
+      if (!o.ref) { if (o.t !== 'place') out.set(o.id, o.id === here && placesOf(o) === placesOf(W0) ? withPlaces(at, o) : o); continue; }
       const base = S.objs.get(o.ref), was = B.objs.get(o.id); if (!base || base.del || !was) continue; // the picture itself changes, once, however many times it appears
       let next = out.get(o.ref) || base; const from = was.parent, to = o.parent, change = {}; for (const k of LOOK) if (o[k] !== was[k]) change[k] = o[k];
       const spots = { ...(next.spots || {}) }, land = to && (news.get(to) || B.objs.get(to));
       if (to !== from && land) { // on another shape: another tag, or another value
         if (land.tag) change.tags = from ? swapTag(next.tags, B.objs.get(from).tag, land.word) : parseTags([...(next.tags || []), land.word].join(','));
         else change.props = moveValue(next, land.by, from ? B.objs.get(from).val : null, land.val);
-        if (from) delete spots[from]; delete at[o.ref]; seat = true;
+        if (from) { delete spots[from]; delete spots[sid(from)]; } delete at[o.ref]; seat = true;
       }
       if (land) {
         const L = B.objs.get(to), size = wide(land.pts === L.pts ? L : land) / L.sk, a = relative(o, land, size), b = from === to ? relative(was, L, wide(L) / L.sk) : null;
-        if (o.seek && to !== from) { delete spots[to]; change.spots = spots; } else
-        if (!b || ['u', 'v', 's', 'q', 'r'].some(k => Math.abs(a[k] - b[k]) > 2e-4) || !!o.lock !== !!was.lock || (o.z || 0) !== (was.z || 0)) { spots[to] = { ...a, ...(o.z ? { z: o.z } : {}), ...(o.lock ? { l: 1 } : {}) }; change.spots = spots; }
+        if (o.seek && to !== from) { delete spots[sid(to)]; change.spots = spots; } else
+        if (!b || ['u', 'v', 's', 'q', 'r'].some(k => Math.abs(a[k] - b[k]) > 2e-4) || !!o.lock !== !!was.lock || (o.z || 0) !== (was.z || 0)) { spots[sid(to)] = { ...a, ...(o.z ? { z: o.z } : {}), ...(o.lock ? { l: 1 } : {}) }; change.spots = spots; }
         // laying a picture on another one yourself is fine: the one below stays where it is
-        if (from === to && change.spots) for (const v of B.objs.values()) if (v.ref && v.parent === to && v.ref !== o.ref && !list.some(q => q.id === v.id) && touches(o, v.x, v.y, v.w, v.h)) { const q = out.get(v.ref) || S.objs.get(v.ref); if (!q.spots?.[to]) out.set(v.ref, { ...q, spots: { ...(q.spots || {}), [to]: relative(v, L, wide(L) / L.sk) } }); }
+        if (from === to && change.spots) for (const v of B.objs.values()) if (v.ref && v.parent === to && v.ref !== o.ref && !list.some(q => q.id === v.id) && touches(o, v.x, v.y, v.w, v.h)) { const q = out.get(v.ref) || S.objs.get(v.ref); if (!q.spots?.[sid(to)]) out.set(v.ref, { ...q, spots: { ...(q.spots || {}), [sid(to)]: relative(v, L, wide(L) / L.sk) } }); }
       } else if (B.mode !== 'axes' && (from || ['x', 'y', 'w', 'h', 'r', 'z', 'lock', 'back'].some(k => (o[k] || 0) !== (was[k] || 0)))) {
         at[o.ref] = { x: rnd(o.x), y: rnd(o.y), w: rnd(o.w), ...(Math.abs(o.w / o.h - (o.ar || 1)) > .002 ? { q: rnd(o.w / o.h) } : {}), ...(turn(o) ? { r: turn(o) } : {}), ...(o.z ? { z: o.z } : {}), ...(o.lock ? { l: 1 } : {}), ...(o.back ? { b: 1 } : {}), ...(from || was.solo ? { solo: 1 } : {}) }; seat = true;
       }
       if (Object.keys(change).length) out.set(o.ref, { ...next, ...change });
     }
-    if (seat) out.set(here, { ...raw(here), [F]: at }); return [...out.values()];
+    if (seat) out.set(here, withPlaces(at, raw(here))); return [...out.values()];
   }
   const swapTag = (tags, key, word) => parseTags((tags || []).map(t => tagKey(t) === key ? word : t).join(','));
 
@@ -321,16 +336,16 @@ const World = (() => {
   let busy = false;
   async function settle() {
     if (busy) return; const m = build().moved; if (!m.length) return; busy = true;
-    try { const w = record(); await save([{ ...w, [field()]: { ...places(), ...Object.fromEntries(m) }, up: (S.objs.get(w.id)?.up || 1) + 1 }], { remote: true }); } finally { busy = false; }
+    try { const w = record(); await save([{ ...withPlaces({ ...places(), ...Object.fromEntries(m) }, w), up: (S.objs.get(w.id)?.up || 1) + 1 }], { remote: true }); } finally { busy = false; }
   }
 
   return {
-    get id() { return here; }, get all() { return whole && this.hasKids(here); }, get key() { return here + (this.hasKids(here) ? whole ? '~' : '+' : ''); }, hasKids: id => !SYSTEM.has(id) && kidsOf(id).length > 0,
-    layout: id => { const o = tagObj(id), g = group(data().tags.get(o.tag)?.st, id, data().tags.get(o.tag)?.pics || [], {}); return { unit: g.unit, out: g.lay?.out || [] }; }, // where the pictures of a tag are on its shape
-    places, placed: at => ({ ...record(), [field()]: at }), // where things stand here, and the category with new places
-    enter(id, all = false) { here = SYSTEM.has(id) || data().cats.has(id) ? id : ROOT; whole = all && !SYSTEM.has(here) && kidsOf(here).length > 0; setting.set('world', here); return here; },
+    get id() { return here; }, get all() { return whole && this.hasKids(here); }, get key() { return here + (this.hasKids(here) ? whole ? '~' : '+' : '') + (lens ? '!' + lens : ''); }, get lens() { return lens; }, hasKids: id => !SYSTEM.has(id) && kidsOf(id).length > 0,
+    layout: id => { const o = tagObj(id), g = group(data().tags.get(o.tag)?.st, id, data().tags.get(o.tag)?.pics || [], { sid: id }); return { unit: g.unit, out: g.lay?.out || [] }; }, // where the pictures of a tag are on its shape
+    places, placed: at => withPlaces(at), canvas, withCanvas, // where things stand here, and the category with new places
+    enter(id, all = false, by = null) { here = SYSTEM.has(id) || data().cats.has(id) ? id : ROOT; whole = all && !SYSTEM.has(here) && kidsOf(here).length > 0; lens = by && here !== ROOT && here !== EVERY && data().cats.has(by) ? by : null; setting.set('world', here); return here; },
     get mode() { return build().mode; }, get axes() { return build().axes; },
-    data, record, path, sub, kidsOf, linksOf, direct, picsIn, tagsIn, catsOf, real, drop, settle, swapTag, nameOf: nameOfWorld,
+    data, record, path, sub, kidsOf, linksOf, onlyOf, seenIn, direct, picsIn, tagsIn, catsOf, real, drop, settle, swapTag, nameOf: nameOfWorld,
     cats: () => [...data().cats.values()], tags: () => [...data().tags.values()], tag: key => data().tags.get(key) || null, tagObj,
     labelOf: t => data().tags.get(tagKey(t))?.label || tagName(t), // how a tag written in a picture is shown
     get: id => build().objs.get(id) || (isSeen(id) ? null : isTag(id) ? tagObj(id) : isCat(id) ? SYSTEM.has(id) ? record(id) : data().cats.get(id) || null : null),

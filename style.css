@@ -372,3 +372,10 @@ body[data-view=map] .toast{bottom:calc(var(--deck,52px) + 30px)}
 .place p{position:absolute;left:50%;top:14px;transform:translateX(-50%);margin:0;padding:10px 16px;border-radius:14px;background:var(--bg);box-shadow:var(--shadow);font-weight:600;font-size:15px;text-align:center;width:max-content;max-width:calc(100% - 28px);pointer-events:none}
 .placeb{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:8px;padding:8px;border-radius:16px;background:var(--bg);box-shadow:var(--shadow);cursor:default;white-space:nowrap}
 #v-map.placing>:not(#map,#place){visibility:hidden}
+
+/* filtered shortcuts */
+.how.lens{color:var(--focus)}.how.lens svg:last-child{opacity:.7}[data-lens][data-view=map] .modes [data-mode=draw]{display:none}
+.onlyck{display:flex;align-items:center;gap:10px;min-height:44px;font-weight:600;font-size:15px}
+.chips button.only{color:var(--mut)}.chips button.only[aria-pressed=true]{background:var(--focus);color:#fff;border-radius:8px}
+@media(max-width:820px){.wideonly{display:none}}
+.how .wideonly{margin-inline-start:-3px}

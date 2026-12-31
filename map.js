@@ -690,9 +690,9 @@ const MapView = (() => {
       return save([...own, ...carried(f).filter(o => !ids.has(o.id))].filter(isPlaced).map(o => mirror(f, o, sideways, ids.has(o.id))));
     },
     // go to another canvas; each remembers where you were
-    setWorld(id, all) {
+    setWorld(id, all, by) {
       this.setMode('explore'); clearTimeout(saveT); cancelAnimationFrame(tween); setting.set('view.' + World.key, { x: View.x, y: View.y, s: View.s });
-      World.enter(id, all); stale = true; nameBox.clear(); labelSpot.clear(); const v = setting.get('view.' + World.key); fitLater = false; if (v && !World.axes) Object.assign(View, v); else if (W) showAll(true); else fitLater = true; redraw();
+      World.enter(id, all, by); stale = true; nameBox.clear(); labelSpot.clear(); const v = setting.get('view.' + World.key); fitLater = false; if (v && !World.axes) Object.assign(View, v); else if (W) showAll(true); else fitLater = true; redraw();
     },
     refresh() { stale = true; nameBox.clear(); labelSpot.clear(); redraw(); },
     setSeveral(on) { flush(); several = on; cb.select && cb.select(); redraw(); },
