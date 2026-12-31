@@ -108,10 +108,11 @@ async function restoreBin(b) {
 // delete for ever: no undo, and the picture files go too
 async function forget(b) {
   const list = inBin().filter(o => b == null || o.bin.b === b), ids = new Set(list.map(o => o.id));
+  for (const n of S.objs.values()) if (n.t === 'note' && (!n.del || n.bin) && ids.has(n.of) && !ids.has(n.id)) { list.push(n); ids.add(n.id); } // the notes of a picture go with it
   await save(list.map(tomb), { undo: false });
   S.undo = S.undo.map(step => step.filter(o => !ids.has(o.id))).filter(step => step.length);
-  // covers and backgrounds you uploaded that nothing uses any more
-  const used = new Set([...S.objs.values()].filter(o => !o.del || o.bin).flatMap(o => [o.cover, o.bg?.pic])), idle = live('asset').filter(a => !used.has(a.id));
+  // covers, backgrounds and pictures of notes you uploaded that nothing uses any more
+  const used = new Set([...S.objs.values()].filter(o => !o.del || o.bin).flatMap(o => o.t === 'note' ? picsInNote(o.body) : o.t === 'asset' ? [] : [o.cover, o.bg?.pic])), idle = live('asset').filter(a => !used.has(a.id));
   if (idle.length) { await save(idle.map(tomb), { undo: false }); idle.forEach(a => ids.add(a.id)); }
   const files = [...ids].flatMap(id => [id, id + '/v']); await dbDel('img', files); files.forEach(id => S.have.delete(id)); return ids;
 }
